@@ -14,7 +14,7 @@ import pandas as pd
 # ============================================================================
 
 TIMEOUT = 10
-API_KEY = "RGAPI-8ca87305-91de-46ef-8d0a-717e7071aa93"
+API_KEY = "RGAPI-6b41f36d-67bb-4648-8d64-35f0842f6c06"
 ROUTING = "americas"  # americas | asia | europe | sea
 BASE = f"https://{ROUTING}.api.riotgames.com"
 HEADERS = {"X-Riot-Token": API_KEY}

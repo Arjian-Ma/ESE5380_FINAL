@@ -470,7 +470,7 @@ def main():
     
     # Initialize parser
     parser = RiotTimelineParser(
-        api_key="RGAPI-2e414ed8-1fd8-415f-9389-55d64a3c9286",
+        api_key="RGAPI-6b41f36d-67bb-4648-8d64-35f0842f6c06",
         routing="americas",
         matches_per_player=5,  # Start with fewer matches for testing
         output_dir="timeline_data",
