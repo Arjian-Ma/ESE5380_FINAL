@@ -585,7 +585,7 @@ def main():
     parser = RiotTimelineParser(
         api_key="RGAPI-d98465b1-c804-471c-9fa3-c2e52b8d78aa",
         routing="americas",
-        matches_per_player=20,  # Start with fewer matches for testing
+        matches_per_player=30,  # Start with fewer matches for testing
         output_dir="timeline_data"
         # Rate limiting is now handled automatically by the RateLimiter class
     )
