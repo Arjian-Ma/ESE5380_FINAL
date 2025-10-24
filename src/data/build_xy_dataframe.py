@@ -26,6 +26,7 @@ from typing import Dict, List, Tuple, Any, Optional
 
 import numpy as np
 import pandas as pd
+from tqdm import tqdm
 
 # ----------------------------
 # Utilities
@@ -159,7 +160,13 @@ def rows_from_timeline(tl: Dict[str, Any], match_id: str,
     cum_kills = defaultdict(int)
 
     rows: List[Dict[str, Any]] = []
-    for f_idx, fr in enumerate(frames):
+    
+    # Add progress bar for frame processing if there are many frames
+    frame_iter = frames
+    if len(frames) > 100:  # Only show progress bar for longer timelines
+        frame_iter = tqdm(frames, desc=f"Processing frames for {match_id}", unit="frame", leave=False)
+    
+    for f_idx, fr in enumerate(frame_iter):
         ts = int(_safe_get(fr, "timestamp", 0) or 0)
         pframes = _safe_get(fr, "participantFrames", {}) or {}
         events = _safe_get(fr, "events", []) or []
@@ -258,7 +265,14 @@ def build_xy_dataframe(timeline_dir: str, compute_f: bool = False) -> pd.DataFra
     paths = sorted(glob.glob(os.path.join(timeline_dir, "*_timeline.json")))
     all_rows: List[Dict[str, Any]] = []
 
-    for p in paths:
+    if not paths:
+        print(f"No timeline files found in {timeline_dir}")
+        return pd.DataFrame()
+
+    print(f"Found {len(paths)} timeline files to process")
+    
+    # Add progress bar for processing timeline files
+    for p in tqdm(paths, desc="Processing timeline files", unit="file"):
         match_id = os.path.basename(p).replace("_timeline.json", "")
         try:
             with open(p, "r", encoding="utf-8") as f:
@@ -269,8 +283,12 @@ def build_xy_dataframe(timeline_dir: str, compute_f: bool = False) -> pd.DataFra
             print(f"[WARN] Failed to parse {p}: {e}")
 
     if not all_rows:
+        print("No rows extracted from timeline files")
         return pd.DataFrame()
 
+    print(f"Extracted {len(all_rows)} rows from timeline files")
+    print("Building DataFrame...")
+    
     df = pd.DataFrame(all_rows)
 
     # Ensure core columns exist even if some timelines lacked data
@@ -313,9 +331,12 @@ def main():
         print(f"No timeline files found in {args.timeline_dir} or no rows parsed.")
         return
 
-    # Save
+    # Save with progress indication
     out = args.out
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    
+    print(f"Saving {len(df):,} rows to {out}...")
+    
     if out.lower().endswith(".csv"):
         df.to_csv(out, index=False)
     elif out.lower().endswith(".parquet"):
@@ -326,7 +347,9 @@ def main():
             out += ".csv"
         df.to_csv(out, index=False)
 
-    print(f"Saved {len(df):,} rows -> {out}")
+    print(f"✅ Successfully saved {len(df):,} rows -> {out}")
+    print(f"DataFrame shape: {df.shape}")
+    print(f"Columns: {len(df.columns)}")
 
 if __name__ == "__main__":
     main()
