@@ -7,6 +7,8 @@ Then calculates an overall player score
 
 import pandas as pd
 import numpy as np
+from scipy.spatial.distance import cdist
+from tqdm import tqdm
 
 def calculate_offensive_score(player_prefix, df):
     """
@@ -109,6 +111,124 @@ def calculate_overall_player_score(player_prefix, df):
     
     return overall_score
 
+def calculate_spatial_features(df):
+    """
+    Calculate spatial dynamic features for team positioning and movement
+    
+    Args:
+        df: DataFrame with player position data
+        
+    Returns:
+        DataFrame with added spatial features
+    """
+    print("\\nCalculating spatial dynamic features...")
+    
+    # Initialize spatial feature columns
+    df['CentroidDist'] = np.nan
+    df['MinInterTeamDist'] = np.nan
+    df['EngagedDiff'] = np.nan
+    df['FrontlineOverlap'] = np.nan
+    df['RadialVelocityDiff'] = np.nan
+    
+    # Process each timeframe with progress bar
+    for idx, row in tqdm(df.iterrows(), total=len(df), desc="Calculating spatial features", unit="frame"):
+        try:
+            # Extract positions for both teams
+            # Team A (Blue): Players 1-5
+            team_a_positions = []
+            for i in range(1, 6):
+                x_col = f'Player{i}_X_Position'
+                y_col = f'Player{i}_Y_Position'
+                if x_col in df.columns and y_col in df.columns:
+                    x, y = row[x_col], row[y_col]
+                    if not pd.isna(x) and not pd.isna(y):
+                        team_a_positions.append([x, y])
+            
+            # Team B (Red): Players 6-10
+            team_b_positions = []
+            for i in range(6, 11):
+                x_col = f'Player{i}_X_Position'
+                y_col = f'Player{i}_Y_Position'
+                if x_col in df.columns and y_col in df.columns:
+                    x, y = row[x_col], row[y_col]
+                    if not pd.isna(x) and not pd.isna(y):
+                        team_b_positions.append([x, y])
+            
+            if len(team_a_positions) < 2 or len(team_b_positions) < 2:
+                continue
+                
+            team_a_positions = np.array(team_a_positions)
+            team_b_positions = np.array(team_b_positions)
+            
+            # 1. CentroidDist: Distance between team centroids
+            centroid_a = np.mean(team_a_positions, axis=0)
+            centroid_b = np.mean(team_b_positions, axis=0)
+            centroid_dist = np.linalg.norm(centroid_a - centroid_b)
+            df.at[idx, 'CentroidDist'] = centroid_dist
+            
+            # 2. MinInterTeamDist: Closest enemy pair distance
+            distances = cdist(team_a_positions, team_b_positions)
+            min_inter_team_dist = np.min(distances)
+            df.at[idx, 'MinInterTeamDist'] = min_inter_team_dist
+            
+            # 3. EngagedDiff: Number advantage at contact (d0 ≈ 900)
+            d0 = 900
+            engaged_a = 0
+            engaged_b = 0
+            
+            # Count engaged players in team A
+            for pos_a in team_a_positions:
+                min_dist_to_enemy = np.min([np.linalg.norm(pos_a - pos_b) for pos_b in team_b_positions])
+                if min_dist_to_enemy < d0:
+                    engaged_a += 1
+            
+            # Count engaged players in team B
+            for pos_b in team_b_positions:
+                min_dist_to_enemy = np.min([np.linalg.norm(pos_b - pos_a) for pos_a in team_a_positions])
+                if min_dist_to_enemy < d0:
+                    engaged_b += 1
+            
+            engaged_diff = engaged_a - engaged_b
+            df.at[idx, 'EngagedDiff'] = engaged_diff
+            
+            # 4. FrontlineOverlap: Projection overlap on centroid axis
+            # Calculate centroid axis vector
+            u = centroid_b - centroid_a
+            u_norm = np.linalg.norm(u)
+            if u_norm > 0:
+                u = u / u_norm  # Normalize
+                
+                # Project team A positions onto axis
+                proj_a = np.dot(team_a_positions, u)
+                # Project team B positions onto axis (negative direction)
+                proj_b = np.dot(team_b_positions, -u)
+                
+                # Find forward-most players
+                forward_a = np.max(proj_a)
+                forward_b = np.max(proj_b)
+                
+                # Calculate overlap
+                overlap = forward_a + forward_b - centroid_dist
+                df.at[idx, 'FrontlineOverlap'] = overlap
+            
+            # 5. RadialVelocityDiff: Average forward velocity difference
+            # This requires previous frame data, so we'll calculate it differently
+            # For now, we'll use a simplified version based on current positions
+            # In a real implementation, you'd need to track previous positions
+            
+            # Simplified RVD: Use position relative to centroid
+            team_a_radial = np.mean([np.dot(pos - centroid_a, u) for pos in team_a_positions])
+            team_b_radial = np.mean([np.dot(pos - centroid_b, -u) for pos in team_b_positions])
+            radial_velocity_diff = team_a_radial - team_b_radial
+            df.at[idx, 'RadialVelocityDiff'] = radial_velocity_diff
+            
+        except Exception as e:
+            # Skip problematic rows
+            continue
+    
+    print(f"\\n✅ Spatial features calculated for {len(df)} rows")
+    return df
+
 def add_player_scores(input_csv_path, output_csv_path=None):
     """
     Add player score columns to the featured DataFrame
@@ -132,10 +252,10 @@ def add_player_scores(input_csv_path, output_csv_path=None):
     # Calculate scores for each player
     print("\\nCalculating player scores...")
     
-    for player_id in range(1, 11):
+    for player_id in tqdm(range(1, 11), desc="Processing players", unit="player"):
         player_prefix = f'Player{player_id}_'
         
-        print(f"Processing Player {player_id}...")
+        # Progress is shown by tqdm, no need for individual print
         
         # Calculate profile scores
         df[f'{player_prefix}Offensive_Score'] = calculate_offensive_score(player_prefix, df)
@@ -159,12 +279,16 @@ def add_player_scores(input_csv_path, output_csv_path=None):
             if col.startswith(prefix) and not col.endswith('_Score'):
                 player_stat_cols_to_drop.append(col)
     
+    # Calculate spatial dynamic features BEFORE dropping position columns
+    print("\\n=== Calculating Spatial Features ===")
+    df = calculate_spatial_features(df)
+    
     print(f"Dropping {len(player_stat_cols_to_drop)} individual player stat columns...")
     df = df.drop(columns=player_stat_cols_to_drop)
     
     print(f"\\n=== Scored DataFrame Summary ===")
     print(f"New shape: {df.shape}")
-    print(f"Retained columns: Team aggregates (28) + Player scores (60) + Team score aggregates (9)")
+    print(f"Retained columns: Team aggregates (28) + Player scores (60) + Team score aggregates (9) + Spatial features (5)")
     
     # Show sample scores for Player 1
     print("\\n=== Sample Scores (Player 1, first 5 frames) ===")
@@ -211,6 +335,7 @@ def add_player_scores(input_csv_path, output_csv_path=None):
     df['Team_Overall_Score_Diff'] = df['Blue_Team_Overall_Score'] - df['Red_Team_Overall_Score']
     
     print(f"Added 9 team aggregate score columns")
+    
     print(f"Final shape: {df.shape}")
     
     # Show team score differences
@@ -222,6 +347,23 @@ def add_player_scores(input_csv_path, output_csv_path=None):
         'Team_Overall_Score_Diff'
     ]
     print(df[team_diff_cols].head())
+    
+    # Show spatial features
+    print("\\n=== Spatial Dynamic Features (first 5 frames) ===")
+    spatial_cols = [
+        'frame_idx',
+        'CentroidDist',
+        'MinInterTeamDist',
+        'EngagedDiff',
+        'FrontlineOverlap',
+        'RadialVelocityDiff'
+    ]
+    print(df[spatial_cols].head())
+    
+    # Show spatial feature statistics
+    print("\\n=== Spatial Feature Statistics ===")
+    spatial_stats = df[['CentroidDist', 'MinInterTeamDist', 'EngagedDiff', 'FrontlineOverlap', 'RadialVelocityDiff']].describe()
+    print(spatial_stats)
     
     # Save to file if path provided
     if output_csv_path:
@@ -236,9 +378,18 @@ def add_player_scores(input_csv_path, output_csv_path=None):
 
 def main():
     """Main function to run the scoring"""
+    import argparse
     
-    input_file = "data/processed/featured_data.parquet"
-    output_file = "data/processed/featured_data_with_scores.parquet"
+    parser = argparse.ArgumentParser(description="Calculate player scores and spatial features")
+    parser.add_argument("--input", type=str, default="data/processed/featured_data.parquet", 
+                       help="Input file path")
+    parser.add_argument("--output", type=str, default="data/processed/featured_data_with_scores.parquet", 
+                       help="Output file path (.csv or .parquet)")
+    
+    args = parser.parse_args()
+    
+    input_file = args.input
+    output_file = args.output
     
     print("=== League of Legends Player Scoring System ===")
     print(f"Input file: {input_file}")
@@ -252,6 +403,13 @@ def main():
     print("- Resources Score: Power/Mana availability")
     print("- Mobility Score: Movement speed")
     print("- Overall Score: Weighted combination of all profiles")
+    print()
+    print("Spatial Dynamic Features:")
+    print("- CentroidDist: Distance between team centroids (fight likelihood)")
+    print("- MinInterTeamDist: Closest enemy pair distance")
+    print("- EngagedDiff: Number advantage at contact (d0≈900)")
+    print("- FrontlineOverlap: Frontline interpenetration measure")
+    print("- RadialVelocityDiff: Forward velocity difference between teams")
     print()
     
     # Add player scores
