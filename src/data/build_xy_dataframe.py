@@ -321,7 +321,7 @@ def build_xy_dataframe(timeline_dir: str, compute_f: bool = False) -> pd.DataFra
 def main():
     ap = argparse.ArgumentParser(description="Build LoL XY dataframe from timeline JSONs.")
     ap.add_argument("--timeline_dir", type=str, default="data/raw/timeline_data", help="Directory with *_timeline.json files.")
-    ap.add_argument("--out", type=str, required=True, help="Output path (.csv or .parquet).")
+    ap.add_argument("--out", type=str, default="data/raw/xy_rows.parquet", help="Output path (.csv or .parquet). Defaults to Parquet format.")
     ap.add_argument("--compute_f", action="store_true", help="Compute Xf_this_frame via apply_f (stub).")
     args = ap.parse_args()
 
@@ -337,15 +337,15 @@ def main():
     
     print(f"Saving {len(df):,} rows to {out}...")
     
-    if out.lower().endswith(".csv"):
-        df.to_csv(out, index=False)
-    elif out.lower().endswith(".parquet"):
+    if out.lower().endswith(".parquet"):
         df.to_parquet(out, index=False)
-    else:
-        # default to CSV
-        if "." not in os.path.basename(out):
-            out += ".csv"
+    elif out.lower().endswith(".csv"):
         df.to_csv(out, index=False)
+    else:
+        # default to Parquet for better performance
+        if "." not in os.path.basename(out):
+            out += ".parquet"
+        df.to_parquet(out, index=False)
 
     print(f"✅ Successfully saved {len(df):,} rows -> {out}")
     print(f"DataFrame shape: {df.shape}")

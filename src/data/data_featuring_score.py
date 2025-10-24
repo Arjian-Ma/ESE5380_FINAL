@@ -122,7 +122,10 @@ def add_player_scores(input_csv_path, output_csv_path=None):
     """
     
     print(f"Loading featured data from {input_csv_path}...")
-    df = pd.read_csv(input_csv_path)
+    if input_csv_path.lower().endswith('.parquet'):
+        df = pd.read_parquet(input_csv_path)
+    else:
+        df = pd.read_csv(input_csv_path)
     
     print(f"Original shape: {df.shape}")
     
@@ -220,18 +223,22 @@ def add_player_scores(input_csv_path, output_csv_path=None):
     ]
     print(df[team_diff_cols].head())
     
-    # Save to CSV if path provided
+    # Save to file if path provided
     if output_csv_path:
-        df.to_csv(output_csv_path, index=False)
-        print(f"\\nScored DataFrame saved to: {output_csv_path}")
+        print(f"\\nSaving scored DataFrame to: {output_csv_path}")
+        if output_csv_path.lower().endswith('.parquet'):
+            df.to_parquet(output_csv_path, index=False)
+        else:
+            df.to_csv(output_csv_path, index=False)
+        print(f"✅ Successfully saved {len(df)} rows to {output_csv_path}")
     
     return df
 
 def main():
     """Main function to run the scoring"""
     
-    input_file = "data/processed/featured_data.csv"
-    output_file = "data/processed/featured_data_with_scores.csv"
+    input_file = "data/processed/featured_data.parquet"
+    output_file = "data/processed/featured_data_with_scores.parquet"
     
     print("=== League of Legends Player Scoring System ===")
     print(f"Input file: {input_file}")

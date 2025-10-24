@@ -6,6 +6,7 @@ Aggregates 10 players per timestamp into a single row with team differences
 
 import pandas as pd
 import numpy as np
+from tqdm import tqdm
 
 def create_featured_dataframe(input_csv_path, output_csv_path=None):
     """
@@ -21,7 +22,10 @@ def create_featured_dataframe(input_csv_path, output_csv_path=None):
     """
     
     print(f"Loading data from {input_csv_path}...")
-    df = pd.read_csv(input_csv_path)
+    if input_csv_path.lower().endswith('.parquet'):
+        df = pd.read_parquet(input_csv_path)
+    else:
+        df = pd.read_csv(input_csv_path)
     
     print(f"Original shape: {df.shape}")
     print(f"Total rows: {len(df)}")
@@ -33,11 +37,10 @@ def create_featured_dataframe(input_csv_path, output_csv_path=None):
     featured_rows = []
     
     print("\\nProcessing timeframes...")
-    for i, (group_key, group_df) in enumerate(grouped):
+    
+    # Add progress bar for processing timeframes
+    for i, (group_key, group_df) in enumerate(tqdm(grouped, desc="Processing timeframes", unit="timeframe")):
         match_id, frame_idx, timestamp = group_key
-        
-        if i % 100 == 0:
-            print(f"Processing timeframe {i+1}...")
         
         # Calculate team differences (team 1 minus team -1)
         # For each metric, sum(value * team) gives the difference
@@ -212,7 +215,9 @@ def create_featured_dataframe(input_csv_path, output_csv_path=None):
     
     # Create DataFrame
     print(f"\\nCreating featured DataFrame...")
+    print(f"Processing {len(featured_rows)} timeframes...")
     featured_df = pd.DataFrame(featured_rows)
+    print(f"Created DataFrame with shape: {featured_df.shape}")
     
     # Fill in "Last Time Frame" columns (shift by 1 within each match)
     print("Calculating last time frame differences...")
@@ -322,26 +327,38 @@ def create_featured_dataframe(input_csv_path, output_csv_path=None):
     print("- Individual Player Stats (240): 24 stats × 10 players")
     print(f"  - Per player: Team, Attack stats, Defensive stats, Health, Sustain, Power, Movement, Position")
     
-    # Save to CSV if path provided
+    # Save to file if path provided
     if output_csv_path:
-        featured_df.to_csv(output_csv_path, index=False)
-        print(f"\\nFeatured DataFrame saved to: {output_csv_path}")
+        print(f"\\nSaving featured DataFrame to: {output_csv_path}")
+        if output_csv_path.lower().endswith('.parquet'):
+            featured_df.to_parquet(output_csv_path, index=False)
+        else:
+            featured_df.to_csv(output_csv_path, index=False)
+        print(f"✅ Successfully saved {len(featured_df)} rows to {output_csv_path}")
     
     return featured_df
 
 def main():
     """Main function to run the feature engineering"""
     
-    input_file = "data/raw/xy_rows.csv"
-    output_file = "data/processed/featured_data.csv"
+    input_file = "data/raw/xy_rows.parquet"
+    output_file = "data/processed/featured_data.parquet"
     
     print("=== League of Legends Feature Engineering ===")
     print(f"Input file: {input_file}")
     print(f"Output file: {output_file}")
     print()
     
-    # Create featured DataFrame
-    featured_df = create_featured_dataframe(input_file, output_file)
+    try:
+        # Create featured DataFrame
+        featured_df = create_featured_dataframe(input_file, output_file)
+    except FileNotFoundError as e:
+        print(f"❌ Error: Input file not found: {input_file}")
+        print("Please make sure you have run the build_xy_dataframe.py script first to create xy_rows.csv")
+        return
+    except Exception as e:
+        print(f"❌ Error during feature engineering: {e}")
+        return
     
     if featured_df is not None:
         print("\\n=== Sample Statistics ===")
