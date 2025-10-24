@@ -6,6 +6,7 @@ Supports RNN, LSTM, Transformer, and Diffusion models
 
 import torch
 from torch.utils.data import Dataset, DataLoader
+from torch.nn.utils.rnn import pad_sequence, pack_padded_sequence
 import pandas as pd
 import numpy as np
 from sklearn.preprocessing import StandardScaler
@@ -26,7 +27,7 @@ class LoLSequenceDataset(Dataset):
     def __init__(
         self,
         data: pd.DataFrame,
-        sequence_length: int = 20,
+        sequence_length: int = 15,
         target_cols: List[str] = None,
         feature_cols: List[str] = None,
         scaler: Optional[StandardScaler] = None,
@@ -62,7 +63,7 @@ class LoLSequenceDataset(Dataset):
             self._detect_feature_columns()
         
         # Create sequences
-        self.sequences, self.targets = self._create_sequences()
+        self.sequences, self.targets, self.sequence_lengths, self.match_ids = self._create_sequences()
         
         # Fit scaler if needed
         if self.fit_scaler and self.scaler is None:
@@ -114,6 +115,8 @@ class LoLSequenceDataset(Dataset):
         """Create sequences for each match"""
         sequences = []
         targets = []
+        sequence_lengths = []
+        match_ids = []
         
         # Group by match_id to create sequences within each match
         for match_id in self.data['match_id'].unique():
@@ -134,8 +137,12 @@ class LoLSequenceDataset(Dataset):
                 # Targets (use last timestep of sequence)
                 y = seq[self.target_cols].iloc[-1].values
                 targets.append(y)
+                
+                # Store metadata
+                sequence_lengths.append(len(seq))
+                match_ids.append(match_id)
         
-        return np.array(sequences), np.array(targets)
+        return np.array(sequences), np.array(targets), np.array(sequence_lengths), np.array(match_ids)
     
     def _fit_scaler(self):
         """Fit scaler on training data"""
@@ -163,7 +170,12 @@ class LoLSequenceDataset(Dataset):
         return len(self.sequences)
     
     def __getitem__(self, idx):
-        return torch.FloatTensor(self.sequences[idx]), torch.FloatTensor(self.targets[idx])
+        return {
+            'sequence': torch.FloatTensor(self.sequences[idx]),
+            'target': torch.FloatTensor(self.targets[idx]),
+            'length': torch.LongTensor([self.sequence_lengths[idx]]),
+            'match_id': self.match_ids[idx]
+        }
 
 class LoLDiffusionDataset(Dataset):
     """
@@ -228,6 +240,77 @@ class LoLDiffusionDataset(Dataset):
             alpha = 1.0
         
         return alpha * x + (1 - alpha) * noise
+
+def collate_fn(batch):
+    """
+    Custom collate function for variable length sequences
+    Handles padding and packing for LSTM efficiency
+    """
+    sequences = [item['sequence'] for item in batch]
+    targets = [item['target'] for item in batch]
+    lengths = [item['length'] for item in batch]
+    match_ids = [item['match_id'] for item in batch]
+    
+    # Pad sequences to same length
+    padded_sequences = pad_sequence(sequences, batch_first=True, padding_value=0)
+    
+    # Stack targets
+    targets = torch.stack(targets)
+    
+    # Stack lengths
+    lengths = torch.cat(lengths)
+    
+    return {
+        'sequences': padded_sequences,
+        'targets': targets,
+        'lengths': lengths,
+        'match_ids': match_ids
+    }
+
+def create_match_based_batches(
+    data: pd.DataFrame,
+    batch_size: int = 32,
+    sequence_length: int = 20
+) -> List[Dict]:
+    """
+    Create batches where each batch contains sequences from the same match
+    This ensures temporal consistency within batches
+    
+    Args:
+        data: DataFrame with match data
+        batch_size: Number of sequences per batch
+        sequence_length: Length of each sequence
+        
+    Returns:
+        List of batch dictionaries
+    """
+    batches = []
+    
+    # Group by match_id
+    for match_id in data['match_id'].unique():
+        match_data = data[data['match_id'] == match_id].sort_values('frame_idx')
+        
+        if len(match_data) < sequence_length:
+            continue
+            
+        # Create sequences for this match
+        match_sequences = []
+        for i in range(len(match_data) - sequence_length + 1):
+            seq = match_data.iloc[i:i + sequence_length]
+            match_sequences.append(seq)
+        
+        # Split into batches of size batch_size
+        for i in range(0, len(match_sequences), batch_size):
+            batch_sequences = match_sequences[i:i + batch_size]
+            if len(batch_sequences) == batch_size:  # Only full batches
+                batches.append({
+                    'match_id': match_id,
+                    'sequences': batch_sequences,
+                    'batch_size': len(batch_sequences)
+                })
+    
+    logger.info(f"Created {len(batches)} match-based batches")
+    return batches
 
 def create_dataloaders(
     train_data: pd.DataFrame,
@@ -320,14 +403,15 @@ def create_dataloaders(
             **kwargs
         )
     
-    # Create DataLoaders
+    # Create DataLoaders with custom collate function
     train_loader = DataLoader(
         train_dataset,
         batch_size=batch_size,
         shuffle=True,
         num_workers=num_workers,
         pin_memory=pin_memory,
-        drop_last=True  # Drop incomplete batches
+        drop_last=True,  # Drop incomplete batches
+        collate_fn=collate_fn
     )
     
     val_loader = DataLoader(
@@ -336,7 +420,8 @@ def create_dataloaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=pin_memory,
-        drop_last=False
+        drop_last=False,
+        collate_fn=collate_fn
     )
     
     test_loader = DataLoader(
@@ -345,7 +430,8 @@ def create_dataloaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=pin_memory,
-        drop_last=False
+        drop_last=False,
+        collate_fn=collate_fn
     )
     
     logger.info(f"Created DataLoaders:")
@@ -413,51 +499,84 @@ def save_data_splits(
     test_data: pd.DataFrame,
     output_dir: str = "data/splits"
 ):
-    """Save data splits to CSV files"""
+    """Save data splits to Parquet files"""
     
     os.makedirs(output_dir, exist_ok=True)
     
-    train_data.to_csv(f"{output_dir}/train.csv", index=False)
-    val_data.to_csv(f"{output_dir}/val.csv", index=False)
-    test_data.to_csv(f"{output_dir}/test.csv", index=False)
+    train_data.to_parquet(f"{output_dir}/train.parquet", index=False)
+    val_data.to_parquet(f"{output_dir}/val.parquet", index=False)
+    test_data.to_parquet(f"{output_dir}/test.parquet", index=False)
     
     logger.info(f"Data splits saved to {output_dir}")
+    logger.info(f"Train: {len(train_data)} rows")
+    logger.info(f"Val: {len(val_data)} rows")
+    logger.info(f"Test: {len(test_data)} rows")
 
 def load_data_splits(
     data_dir: str = "data/splits"
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Load data splits from CSV files"""
+    """Load data splits from Parquet files"""
     
-    train_data = pd.read_csv(f"{data_dir}/train.csv")
-    val_data = pd.read_csv(f"{data_dir}/val.csv")
-    test_data = pd.read_csv(f"{data_dir}/test.csv")
+    train_data = pd.read_parquet(f"{data_dir}/train.parquet")
+    val_data = pd.read_parquet(f"{data_dir}/val.parquet")
+    test_data = pd.read_parquet(f"{data_dir}/test.parquet")
     
     logger.info(f"Data splits loaded from {data_dir}")
+    logger.info(f"Train: {len(train_data)} rows")
+    logger.info(f"Val: {len(val_data)} rows")
+    logger.info(f"Test: {len(test_data)} rows")
     return train_data, val_data, test_data
 
-# Example usage
+# Example usage for creating data splits
 if __name__ == "__main__":
-    # Load data
-    data = pd.read_csv("data/processed/featured_data_with_scores.csv")
+    import argparse
     
-    # Create splits
-    train_data, val_data, test_data = create_data_splits(data)
+    parser = argparse.ArgumentParser(description="Create data splits for LoL dataset")
+    parser.add_argument("--input_file", type=str, default="data/processed/featured_data.parquet", 
+                       help="Input Parquet file")
+    parser.add_argument("--output_dir", type=str, default="data/splits", 
+                       help="Output directory for splits")
+    parser.add_argument("--train_ratio", type=float, default=0.7, 
+                       help="Training data ratio")
+    parser.add_argument("--val_ratio", type=float, default=0.15, 
+                       help="Validation data ratio")
+    parser.add_argument("--test_ratio", type=float, default=0.15, 
+                       help="Test data ratio")
+    parser.add_argument("--random_state", type=int, default=42, 
+                       help="Random seed for reproducibility")
     
-    # Save splits
-    save_data_splits(train_data, val_data, test_data)
+    args = parser.parse_args()
     
-    # Create DataLoaders
-    train_loader, val_loader, test_loader = create_dataloaders(
-        train_data=train_data,
-        val_data=val_data,
-        test_data=test_data,
-        model_type='lstm',
-        batch_size=32,
-        sequence_length=20,
-        target_cols=['Total_Gold_Difference']
-    )
+    print("=== Creating Data Splits for LoL Dataset ===")
+    print(f"Input file: {args.input_file}")
+    print(f"Output directory: {args.output_dir}")
+    print(f"Split ratios - Train: {args.train_ratio}, Val: {args.val_ratio}, Test: {args.test_ratio}")
+    print()
     
-    # Test DataLoader
-    for batch_x, batch_y in train_loader:
-        print(f"Batch shape: {batch_x.shape}, {batch_y.shape}")
-        break
+    try:
+        # Load data
+        print("Loading featured data...")
+        data = pd.read_parquet(args.input_file)
+        print(f"Loaded {len(data)} rows from {args.input_file}")
+        print(f"Data shape: {data.shape}")
+        print(f"Unique matches: {data['match_id'].nunique()}")
+        
+        # Create splits
+        print("\nCreating data splits...")
+        train_data, val_data, test_data = create_data_splits(
+            data,
+            train_ratio=args.train_ratio,
+            val_ratio=args.val_ratio,
+            test_ratio=args.test_ratio,
+            random_state=args.random_state
+        )
+        
+        # Save splits
+        print("\nSaving data splits...")
+        save_data_splits(train_data, val_data, test_data, args.output_dir)
+        
+    except FileNotFoundError as e:
+        print(f"❌ Error: Input file not found: {args.input_file}")
+        print("Please make sure you have run the data_featuring.py script first")
+    except Exception as e:
+        print(f"❌ Error during data splitting: {e}")
