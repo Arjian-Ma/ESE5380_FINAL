@@ -532,7 +532,7 @@ if __name__ == "__main__":
     import argparse
     
     parser = argparse.ArgumentParser(description="Create data splits for LoL dataset")
-    parser.add_argument("--input_file", type=str, default="data/processed/featured_data.parquet", 
+    parser.add_argument("--input_file", type=str, default="data/processed/featured_data_with_scores.parquet", 
                        help="Input Parquet file")
     parser.add_argument("--output_dir", type=str, default="data/splits", 
                        help="Output directory for splits")

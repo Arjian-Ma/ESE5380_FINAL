@@ -465,7 +465,7 @@ def train_lstm(train_loader, val_loader, test_loader, input_size, num_epochs=50)
         num_epochs: Number of training epochs
     """
     # Create model
-    model = LSTM(input_size=input_size, hidden_size=128, num_layers=2)
+    model = LSTM(input_size=input_size, hidden_size=128, num_layers=2,dropout=0.4)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     model.to(device)
     
@@ -494,7 +494,17 @@ def train_lstm(train_loader, val_loader, test_loader, input_size, num_epochs=50)
             optimizer.zero_grad()
             outputs = model(sequences, lengths)
             loss = criterion(outputs, targets)
+            
+            # Check for NaN loss
+            if torch.isnan(loss):
+                print(f"❌ NaN loss detected in training! Skipping batch.")
+                continue
+                
             loss.backward()
+            
+            # Gradient clipping to prevent NaN
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            
             optimizer.step()
             train_loss += loss.item()
         
@@ -533,18 +543,35 @@ def train_lstm(train_loader, val_loader, test_loader, input_size, num_epochs=50)
         val_losses.append(avg_val_loss)
         test_losses.append(avg_test_loss)
         
+        # Check for NaN values
+        if np.isnan(avg_train_loss) or np.isnan(avg_val_loss) or np.isnan(avg_test_loss):
+            print(f"❌ NaN detected at epoch {epoch+1}! Stopping training.")
+            print(f"  Train Loss: {avg_train_loss}")
+            print(f"  Val Loss: {avg_val_loss}")
+            print(f"  Test Loss: {avg_test_loss}")
+            break
+        
+        # Calculate RMSE for this epoch
+        train_rmse = np.sqrt(avg_train_loss)
+        val_rmse = np.sqrt(avg_val_loss)
+        test_rmse = np.sqrt(avg_test_loss)
+        
         # Print progress
-        if (epoch + 1) % 10 == 0:
-            print(f"Epoch {epoch+1}/{num_epochs}:")
-            print(f"  Train Loss: {avg_train_loss:.6f}")
-            print(f"  Val Loss: {avg_val_loss:.6f}")
-            print(f"  Test Loss: {avg_test_loss:.6f}")
+        # if (epoch + 1) % 5 == 0:
+        print(f"Epoch {epoch+1}/{num_epochs}:")
+        print(f"  Train Loss: {avg_train_loss:.6f} (RMSE: {train_rmse:.6f})")
+        print(f"  Val Loss: {avg_val_loss:.6f} (RMSE: {val_rmse:.6f})")
+        print(f"  Test Loss: {avg_test_loss:.6f} (RMSE: {test_rmse:.6f})")
     
-    # Final results
+    # Final results with RMSE
+    final_train_rmse = np.sqrt(train_losses[-1])
+    final_val_rmse = np.sqrt(val_losses[-1])
+    final_test_rmse = np.sqrt(test_losses[-1])
+    
     print(f"\nFinal Results:")
-    print(f"  Train Loss: {train_losses[-1]:.6f}")
-    print(f"  Val Loss: {val_losses[-1]:.6f}")
-    print(f"  Test Loss: {test_losses[-1]:.6f}")
+    print(f"  Train Loss: {train_losses[-1]:.6f} (RMSE: {final_train_rmse:.6f})")
+    print(f"  Val Loss: {val_losses[-1]:.6f} (RMSE: {final_val_rmse:.6f})")
+    print(f"  Test Loss: {test_losses[-1]:.6f} (RMSE: {final_test_rmse:.6f})")
     
     # Save model
     # Get the project root directory
@@ -737,6 +764,14 @@ def get_specified_features():
     # Your specified features (excluding metadata and targets)
     specified_features = [
         # Damage features
+        'Total_Gold_Difference_Last_Time_Frame',
+        'Total_Xp_Difference_Last_Time_Frame',
+        'Total_Minions_Killed_Difference',
+        'Total_Jungle_Minions_Killed_Difference',
+        'Total_Kill_Difference',
+        'Total_Assist_Difference',
+        'Elite_Monster_Killed_Difference',
+        'Buildings_Taken_Difference',
         'Magic_Damage_Done_Diff',
         'Magic_Damage_Done_To_Champions_Diff', 
         'Magic_Damage_Taken_Diff',
@@ -840,10 +875,15 @@ def main():
         model, train_losses, val_losses, test_losses = train_with_specified_features()
         
         if model is not None:
+            # Calculate final RMSE
+            final_train_rmse = np.sqrt(train_losses[-1])
+            final_val_rmse = np.sqrt(val_losses[-1])
+            final_test_rmse = np.sqrt(test_losses[-1])
+            
             print("\n✅ Training completed successfully!")
-            print(f"Final Train Loss: {train_losses[-1]:.6f}")
-            print(f"Final Val Loss: {val_losses[-1]:.6f}")
-            print(f"Final Test Loss: {test_losses[-1]:.6f}")
+            print(f"Final Train Loss: {train_losses[-1]:.6f} (RMSE: {final_train_rmse:.6f})")
+            print(f"Final Val Loss: {val_losses[-1]:.6f} (RMSE: {final_val_rmse:.6f})")
+            print(f"Final Test Loss: {test_losses[-1]:.6f} (RMSE: {final_test_rmse:.6f})")
             print(f"Model saved to: models/lstm_model.pth")
             print(f"Training curves saved to: models/training_curves.png")
             
@@ -856,6 +896,7 @@ def main():
             print(f"  - Batch size: 32")
             print(f"  - Epochs: 50")
             print(f"  - Device: {'CUDA' if torch.cuda.is_available() else 'CPU'}")
+            print(f"  - Final RMSE: {final_test_rmse:.6f} (in gold units)")
             
         else:
             print("❌ Training failed!")
