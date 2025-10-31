@@ -113,9 +113,142 @@ class FeatureGroups:
         'Movement_Speed', 'X_Position', 'Y_Position'
     ]
 
+class FullGameTemporalDataset(Dataset):
+    """
+    Dataset where each sample is a FULL GAME (variable-length sequences)
+    Uses entire match as one sequence, handles variable game lengths
+    """
+    
+    def __init__(self, dataframe, feature_groups, scaler_dict=None, fit_scaler=False, min_frames=5):
+        self.data = dataframe
+        self.fg = feature_groups
+        self.min_frames = min_frames
+        self.scaler_dict = scaler_dict if scaler_dict is not None else {}
+        
+        # Store sequences (each item is a full game)
+        self.sequences = {
+            'x1': [], 'x2': [],
+            'players': {f'p{i}': {'g1': [], 'g2': [], 'g3': [], 'g4': [], 'g5': []} for i in range(1, 11)}
+        }
+        self.targets = []
+        self.match_ids = []
+        self.sequence_lengths = []
+        
+        # Group by match - each match is ONE sequence
+        print(f"Creating full-game sequences (variable length)...")
+        for match_id, match_data in dataframe.groupby('match_id'):
+            match_data = match_data.sort_values('frame_idx').reset_index(drop=True)
+            
+            # Skip very short games
+            if len(match_data) < min_frames:
+                continue
+            
+            # Use ENTIRE game as one sequence
+            # Extract x1 features for full game
+            x1_seq = match_data[self.fg.damage_features].values
+            self.sequences['x1'].append(x1_seq)
+            
+            # Extract x2 features for full game
+            x2_seq = match_data[self.fg.vision_features].values
+            self.sequences['x2'].append(x2_seq)
+            
+            # Extract player features for full game
+            for player_idx in range(1, 11):
+                for g_key, g_features in [
+                    ('g1', self.fg.offensive_stats),
+                    ('g2', self.fg.defensive_stats),
+                    ('g3', self.fg.vamp_stats),
+                    ('g4', self.fg.resource_stats),
+                    ('g5', self.fg.mobility_stats)
+                ]:
+                    cols = [f'Player{player_idx}_{stat}' for stat in g_features]
+                    g_seq = match_data[cols].values
+                    self.sequences['players'][f'p{player_idx}'][g_key].append(g_seq)
+            
+            # Target: gold difference at FINAL frame (who won?)
+            target = match_data['Total_Gold_Difference'].iloc[-1]
+            self.targets.append(target)
+            
+            self.match_ids.append(match_id)
+            self.sequence_lengths.append(len(match_data))
+        
+        print(f"  Created {len(self.targets)} full-game sequences")
+        print(f"  Game lengths range: {min(self.sequence_lengths)} to {max(self.sequence_lengths)} frames")
+        
+        # Convert to tensors and normalize
+        self._convert_and_normalize(fit_scaler)
+    
+    def _convert_and_normalize(self, fit_scaler):
+        """Convert to tensors and apply normalization"""
+        
+        # Normalize helper - handles variable-length sequences
+        def normalize(data_list, key, fit=False):
+            # Concatenate all sequences to compute global statistics
+            all_data = np.concatenate(data_list, axis=0)  # [total_frames, features]
+            
+            if fit:
+                mean = all_data.mean(axis=0)
+                std = all_data.std(axis=0) + 1e-8
+                self.scaler_dict[f'{key}_mean'] = mean
+                self.scaler_dict[f'{key}_std'] = std
+            else:
+                mean = self.scaler_dict.get(f'{key}_mean', 0)
+                std = self.scaler_dict.get(f'{key}_std', 1)
+            
+            # Normalize each sequence individually
+            normalized = [(seq - mean) / std for seq in data_list]
+            return [torch.FloatTensor(seq) for seq in normalized]
+        
+        # Normalize x1 and x2
+        self.sequences['x1'] = normalize(self.sequences['x1'], 'x1', fit=fit_scaler)
+        self.sequences['x2'] = normalize(self.sequences['x2'], 'x2', fit=fit_scaler)
+        
+        # Normalize player features
+        for p_idx in range(1, 11):
+            p_key = f'p{p_idx}'
+            for g_key in ['g1', 'g2', 'g3', 'g4', 'g5']:
+                self.sequences['players'][p_key][g_key] = normalize(
+                    self.sequences['players'][p_key][g_key],
+                    f'{p_key}_{g_key}',
+                    fit=fit_scaler
+                )
+        
+        # Normalize targets
+        targets_array = np.array(self.targets)
+        if fit_scaler:
+            self.target_mean = targets_array.mean()
+            self.target_std = targets_array.std() + 1e-8
+            self.scaler_dict['target_mean'] = self.target_mean
+            self.scaler_dict['target_std'] = self.target_std
+        else:
+            self.target_mean = self.scaler_dict.get('target_mean', 0)
+            self.target_std = self.scaler_dict.get('target_std', 1)
+        
+        targets_normalized = (targets_array - self.target_mean) / self.target_std
+        self.targets = [torch.FloatTensor([t]) for t in targets_normalized]
+    
+    def __len__(self):
+        return len(self.targets)
+    
+    def __getitem__(self, idx):
+        return {
+            'x1': self.sequences['x1'][idx],  # [variable_seq_len, 6]
+            'x2': self.sequences['x2'][idx],  # [variable_seq_len, 3]
+            'players': {
+                p_key: {
+                    g_key: self.sequences['players'][p_key][g_key][idx]  # [variable_seq_len, num_features]
+                    for g_key in ['g1', 'g2', 'g3', 'g4', 'g5']
+                }
+                for p_key in [f'p{i}' for i in range(1, 11)]
+            },
+            'target': self.targets[idx],
+            'seq_len': self.sequence_lengths[idx]
+        }
+
+
 class TemporalHierarchicalDataset(Dataset):
     """
-    Temporal Dataset that creates sequences from match data
+    Temporal Dataset that creates FIXED-LENGTH sequences from match data
     Each sample is a SEQUENCE of frames, preserving time-series structure
     """
     
@@ -462,22 +595,65 @@ class TemporalHierarchicalGoldPredictor(nn.Module):
         pooled = attended.mean(dim=1)
         return out_layer(pooled)
     
+    def process_variable_lstm(self, lstm, head, input_seq, seq_lens):
+        """
+        Process variable-length sequences through LSTM
+        Args:
+            lstm: LSTM layer
+            head: Linear head to process LSTM output
+            input_seq: [batch, max_seq_len, features] (padded)
+            seq_lens: [batch] - actual lengths of each sequence
+        Returns:
+            output: [batch, output_dim]
+        """
+        batch_size = input_seq.shape[0]
+        
+        # Sort by length (required for pack_padded_sequence)
+        seq_lens_sorted, perm_idx = seq_lens.sort(descending=True)
+        input_sorted = input_seq[perm_idx]
+        
+        # Pack padded sequences
+        packed_input = torch.nn.utils.rnn.pack_padded_sequence(
+            input_sorted, seq_lens_sorted.cpu(), batch_first=True, enforce_sorted=True
+        )
+        
+        # Process with LSTM
+        packed_output, (h_n, c_n) = lstm(packed_input)
+        
+        # Unpack
+        output, _ = torch.nn.utils.rnn.pad_packed_sequence(packed_output, batch_first=True)
+        
+        # Get the last valid timestep for each sequence
+        last_outputs = []
+        for i, length in enumerate(seq_lens_sorted):
+            last_outputs.append(output[i, length-1, :])
+        last_outputs = torch.stack(last_outputs)  # [batch, hidden*2]
+        
+        # Restore original order
+        _, unperm_idx = perm_idx.sort()
+        last_outputs = last_outputs[unperm_idx]
+        
+        # Process through head
+        return head(last_outputs)
+    
     def forward(self, batch):
         """
-        Forward pass with LSTM processing of sequences
-        Input sequences: [batch_size, seq_len, features]
+        Forward pass with LSTM processing of VARIABLE-LENGTH sequences
+        Input sequences: [batch_size, variable_seq_len, features] (padded)
+        seq_lens: [batch_size] - actual length of each game
         """
         batch_size = batch['x1'].shape[0]
+        seq_lens = batch['seq_lens']
         
-        # A: Process damage sequences with LSTM
-        x1_lstm_out, _ = self.A_lstm(batch['x1'])  # [batch, seq_len, hidden*2]
-        x1_last = x1_lstm_out[:, -1, :]  # Take last timestep [batch, hidden*2]
-        damage_score = self.A_head(x1_last)  # [batch, 1]
+        # A: Process damage sequences with LSTM (variable length)
+        damage_score = self.process_variable_lstm(
+            self.A_lstm, self.A_head, batch['x1'], seq_lens
+        )  # [batch, 1]
         
-        # B: Process vision sequences with LSTM
-        x2_lstm_out, _ = self.B_lstm(batch['x2'])  # [batch, seq_len, hidden]
-        x2_last = x2_lstm_out[:, -1, :]
-        vision_score = self.B_head(x2_last)  # [batch, 1]
+        # B: Process vision sequences with LSTM (variable length)
+        vision_score = self.process_variable_lstm(
+            self.B_lstm, self.B_head, batch['x2'], seq_lens
+        )  # [batch, 1]
         
         # Process all 10 players' sequences with LSTMs
         player_embeddings = []
@@ -485,21 +661,26 @@ class TemporalHierarchicalGoldPredictor(nn.Module):
             p_key = f'p{player_idx}'
             player_data = batch['players'][p_key]
             
-            # Process each stat group with LSTM
-            g1_out, _ = self.G1_lstm(player_data['g1'])  # [batch, seq_len, hidden*2]
-            g1_emb = self.G1_head(g1_out[:, -1, :])  # [batch, 8]
+            # Process each stat group with LSTM (variable length)
+            g1_emb = self.process_variable_lstm(
+                self.G1_lstm, self.G1_head, player_data['g1'], seq_lens
+            )  # [batch, 8]
             
-            g2_out, _ = self.G2_lstm(player_data['g2'])
-            g2_emb = self.G2_head(g2_out[:, -1, :])  # [batch, 8]
+            g2_emb = self.process_variable_lstm(
+                self.G2_lstm, self.G2_head, player_data['g2'], seq_lens
+            )  # [batch, 8]
             
-            g3_out, _ = self.G3_lstm(player_data['g3'])
-            g3_emb = self.G3_head(g3_out[:, -1, :])  # [batch, 8]
+            g3_emb = self.process_variable_lstm(
+                self.G3_lstm, self.G3_head, player_data['g3'], seq_lens
+            )  # [batch, 8]
             
-            g4_out, _ = self.G4_lstm(player_data['g4'])
-            g4_emb = self.G4_head(g4_out[:, -1, :])  # [batch, 8]
+            g4_emb = self.process_variable_lstm(
+                self.G4_lstm, self.G4_head, player_data['g4'], seq_lens
+            )  # [batch, 8]
             
-            g5_out, _ = self.G5_lstm(player_data['g5'])
-            g5_emb = self.G5_head(g5_out[:, -1, :])  # [batch, 8]
+            g5_emb = self.process_variable_lstm(
+                self.G5_lstm, self.G5_head, player_data['g5'], seq_lens
+            )  # [batch, 8]
             
             # Concatenate all group embeddings
             g_concat = torch.cat([g1_emb, g2_emb, g3_emb, g4_emb, g5_emb], dim=1)  # [batch, 40]
@@ -936,63 +1117,112 @@ def print_model_summary(model):
     print(f"\n{'='*60}")
 
 
+def collate_variable_length(batch):
+    """
+    Custom collate function for variable-length full-game sequences
+    Pads sequences to the longest in the batch
+    """
+    # Find max length in this batch
+    max_len = max([b['seq_len'] for b in batch])
+    batch_size = len(batch)
+    
+    # Get dimensions
+    x1_dim = batch[0]['x1'].shape[1]
+    x2_dim = batch[0]['x2'].shape[1]
+    
+    # Initialize padded tensors
+    x1_padded = torch.zeros(batch_size, max_len, x1_dim)
+    x2_padded = torch.zeros(batch_size, max_len, x2_dim)
+    
+    # Player features
+    player_padded = {}
+    for p_key in [f'p{i}' for i in range(1, 11)]:
+        player_padded[p_key] = {}
+        for g_key in ['g1', 'g2', 'g3', 'g4', 'g5']:
+            g_dim = batch[0]['players'][p_key][g_key].shape[1]
+            player_padded[p_key][g_key] = torch.zeros(batch_size, max_len, g_dim)
+    
+    targets = []
+    seq_lens = []
+    
+    # Fill in the data
+    for i, sample in enumerate(batch):
+        seq_len = sample['seq_len']
+        seq_lens.append(seq_len)
+        
+        # Pad x1, x2
+        x1_padded[i, :seq_len, :] = sample['x1']
+        x2_padded[i, :seq_len, :] = sample['x2']
+        
+        # Pad player features
+        for p_key in [f'p{j}' for j in range(1, 11)]:
+            for g_key in ['g1', 'g2', 'g3', 'g4', 'g5']:
+                player_padded[p_key][g_key][i, :seq_len, :] = sample['players'][p_key][g_key]
+        
+        targets.append(sample['target'])
+    
+    return {
+        'x1': x1_padded,
+        'x2': x2_padded,
+        'players': player_padded,
+        'target': torch.stack(targets),
+        'seq_lens': torch.LongTensor(seq_lens)
+    }
+
+
 if __name__ == "__main__":
     # Create feature groups
     fg = FeatureGroups()
     
-    # Create TEMPORAL datasets with sequences
-    print("\nCreating temporal hierarchical datasets...")
-    sequence_length = 10  # Use 10 frames to predict gold difference
+    # Create FULL-GAME datasets with variable-length sequences
+    print("\nCreating full-game temporal datasets (variable length)...")
     
-    train_dataset = TemporalHierarchicalDataset(
+    train_dataset = FullGameTemporalDataset(
         train_data, fg, 
-        sequence_length=sequence_length, 
-        stride=3,  # Overlapping sequences
         scaler_dict=None, 
-        fit_scaler=True
+        fit_scaler=True,
+        min_frames=10
     )
-    val_dataset = TemporalHierarchicalDataset(
+    val_dataset = FullGameTemporalDataset(
         val_data, fg,
-        sequence_length=sequence_length,
-        stride=5,
         scaler_dict=train_dataset.scaler_dict,
-        fit_scaler=False
+        fit_scaler=False,
+        min_frames=10
     )
-    test_dataset = TemporalHierarchicalDataset(
+    test_dataset = FullGameTemporalDataset(
         test_data, fg,
-        sequence_length=sequence_length,
-        stride=5,
         scaler_dict=train_dataset.scaler_dict,
-        fit_scaler=False
+        fit_scaler=False,
+        min_frames=10
     )
     
-    print(f"Train sequences: {len(train_dataset)}")
-    print(f"Val sequences: {len(val_dataset)}")
-    print(f"Test sequences: {len(test_dataset)}")
+    print(f"Train games: {len(train_dataset)}")
+    print(f"Val games: {len(val_dataset)}")
+    print(f"Test games: {len(test_dataset)}")
     
-    # Create dataloaders
-    train_loader = DataLoader(train_dataset, batch_size=64, shuffle=True, num_workers=0)
-    val_loader = DataLoader(val_dataset, batch_size=64, shuffle=False, num_workers=0)
-    test_loader = DataLoader(test_dataset, batch_size=64, shuffle=False, num_workers=0)
+    # Create dataloaders with custom collate function for variable-length sequences
+    train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True, num_workers=0, collate_fn=collate_variable_length)
+    val_loader = DataLoader(val_dataset, batch_size=32, shuffle=False, num_workers=0, collate_fn=collate_variable_length)
+    test_loader = DataLoader(test_dataset, batch_size=32, shuffle=False, num_workers=0, collate_fn=collate_variable_length)
     
     # Create TEMPORAL model with LSTM
     model = TemporalHierarchicalGoldPredictor(fg, hidden_dim=32, lstm_layers=1)
     
-    print(f"\nTemporal model architecture created:")
+    print(f"\nFull-game temporal model architecture created:")
     print(f"  - Total parameters: {sum(p.numel() for p in model.parameters()):,}")
     print(f"  - Using LSTM for temporal modeling of exogenous variables")
-    print(f"  - Sequence length: {sequence_length} frames")
+    print(f"  - Sequence type: FULL GAME (variable length)")
     
-    # Train model
+    # Train model for 150 epochs
     target_std = train_dataset.target_std
     print(f"  - Target std: {target_std:.2f}")
-    train_losses, val_losses = train_model(model, train_loader, val_loader, epochs=50, lr=0.001, target_std=target_std)
+    train_losses, val_losses = train_model(model, train_loader, val_loader, epochs=150, lr=0.001, target_std=target_std)
     
     # Save the trained model
     torch.save({
         'model_state_dict': model.state_dict(),
         'scaler_dict': train_dataset.scaler_dict,
-        'sequence_length': sequence_length
+        'sequence_length': 'FULL GAME (variable length)'
     }, 'results/temporal_hierarchical_model.pth')
     print("\n✓ Model saved to: results/temporal_hierarchical_model.pth")
     

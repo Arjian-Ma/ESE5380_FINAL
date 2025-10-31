@@ -17,6 +17,7 @@ print(f"✓ Full data loaded: {df.shape}")
 
 # Remove data leakage features
 leakage_features = [
+    'Total_Xp_Difference',
     'Total_Gold_Difference_Last_Time_Frame',
     'Total_Minions_Killed_Difference',
     'Total_Jungle_Minions_Killed_Difference',
