@@ -1,0 +1,27 @@
+{
+  "lines": [
+    "- Rows / Cols: **546 / 268**",
+    "- Unique games (processed): **18**",
+    "- Missingness top-20:",
+    "  - Total_Gold_Difference_Last_Time_Frame: 3.3%",
+    "  - Total_Xp_Difference_Last_Time_Frame: 3.3%",
+    "  - match_id: 0.0%",
+    "  - Player7_Ability_Haste: 0.0%",
+    "  - Player7_Bonus_Magic_Pen_Percent: 0.0%",
+    "  - Player7_Magic_Pen_Percent: 0.0%",
+    "  - Player7_Magic_Pen: 0.0%",
+    "  - Player7_Bonus_Armor_Pen_Percent: 0.0%",
+    "  - Player7_Armor_Pen: 0.0%",
+    "  - Player7_Armor_Pen_Percent: 0.0%",
+    "  - Player7_Ability_Power: 0.0%",
+    "  - Player7_Magic_Resist: 0.0%",
+    "  - Player7_Attack_Speed: 0.0%",
+    "  - Player7_Attack_Damage: 0.0%",
+    "  - Player7_Team: 0.0%",
+    "  - Player6_Y_Position: 0.0%",
+    "  - Player6_X_Position: 0.0%",
+    "  - Player7_Armor: 0.0%",
+    "  - Player7_Health_Regen: 0.0%",
+    "  - Player7_Health_Percentage: 0.0%"
+  ]
+}

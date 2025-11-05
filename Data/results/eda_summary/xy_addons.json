@@ -1,0 +1,12 @@
+{
+  "lines": [
+    "- Participants/game (median / mean / max): **10.0 / 10.0 / 10**",
+    "- % games with 10 participants: **100.0%**",
+    "- Plot: `participants_per_game_hist.png`",
+    "- Duration (minutes): **median 27.6 / mean 28.8 / max 42.4**",
+    "- Top-5 longest (min): `{'NA1_5382876429': 42.41546666666667, 'NA1_5378714779': 35.23793333333333, 'NA1_5383059997': 34.7558, 'NA1_5382609412': 34.086083333333335, 'NA1_5379560968': 32.868233333333336}`",
+    "- Top-5 shortest (min): `{'NA1_5381746321': 20.376533333333334, 'NA1_5382683864': 20.914533333333335, 'NA1_5380045030': 24.311466666666668, 'NA1_5381408858': 24.44905, 'NA1_5383100477': 24.4685}`",
+    "- Plot: `duration_minutes_hist.png`",
+    "- Player participation Gini: **0.267** (长尾越大越偏)"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "lines": [
+    "- Number of games (xy): **18**",
+    "- Unique players: **124**",
+    "- Frames/game (median / mean / max): **29.5 / 30.3 / 44**",
+    "- Plot: `frames_per_game_hist.png`",
+    "- Games/player (median / mean / max): **1.0 / 1.5 / 10**",
+    "- Plot: `games_per_player_hist.png`"
+  ]
+}
