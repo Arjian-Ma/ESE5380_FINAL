@@ -13,7 +13,7 @@ cd "$PROJECT_ROOT"
 
 # Parse arguments
 MODEL_PATH="models/lstm/lstm_model_best.pth"
-MODEL_TYPE="auto"
+MODEL_TYPE="lstm"
 DATA_PATH="data/splits/test.parquet"
 FEATURE_LIST="specified"
 TARGET_COL="Total_Gold_Difference"

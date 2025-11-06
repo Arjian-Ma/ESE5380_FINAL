@@ -14,7 +14,7 @@ cd "$PROJECT_ROOT"
 # Parse arguments
 MODEL_PATH=""
 MODEL_TYPE="auto"
-DATA_PATH="data/processed/featured_data_with_scores.parquet"
+DATA_PATH="data/processed/featured_data.parquet"
 FEATURE_LIST="specified"
 TARGET_COL="Total_Gold_Difference"
 SEQUENCE_LENGTH=15

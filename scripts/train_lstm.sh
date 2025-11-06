@@ -13,6 +13,8 @@ LEARNING_RATE="${LEARNING_RATE:-0.001}"
 HIDDEN_SIZE="${HIDDEN_SIZE:-128}"
 NUM_LAYERS="${NUM_LAYERS:-2}"
 DROPOUT="${DROPOUT:-0.4}"
+FORECAST_HORIZON="${FORECAST_HORIZON:-5}"
+AUTOREGRESSIVE="${AUTOREGRESSIVE:-true}"
 MODEL_SAVE_DIR="${MODEL_SAVE_DIR:-models/lstm}"
 CHECKPOINT_NAME="${CHECKPOINT_NAME:-lstm_model.pth}"
 BEST_CHECKPOINT_NAME="${BEST_CHECKPOINT_NAME:-lstm_model_best.pth}"
@@ -57,6 +59,18 @@ while [[ $# -gt 0 ]]; do
             DROPOUT="$2"
             shift 2
             ;;
+        --forecast_horizon)
+            FORECAST_HORIZON="$2"
+            shift 2
+            ;;
+        --autoregressive)
+            AUTOREGRESSIVE="true"
+            shift
+            ;;
+        --no_autoregressive)
+            AUTOREGRESSIVE="false"
+            shift
+            ;;
         --model_save_dir)
             MODEL_SAVE_DIR="$2"
             shift 2
@@ -86,6 +100,9 @@ while [[ $# -gt 0 ]]; do
             echo "  --hidden_size N               LSTM hidden size (default: 128)"
             echo "  --num_layers N                Number of LSTM layers (default: 2)"
             echo "  --dropout FLOAT               Dropout rate (default: 0.4)"
+            echo "  --forecast_horizon N          Forecast horizon for autoregressive mode (default: 5)"
+            echo "  --autoregressive              Enable autoregressive mode (default: enabled)"
+            echo "  --no_autoregressive           Disable autoregressive mode (use many-to-one)"
             echo "  --model_save_dir PATH         Directory to save models (default: models/)"
             echo "  --checkpoint_name NAME        Final model checkpoint name (default: lstm_model.pth)"
             echo "  --best_checkpoint_name NAME   Best model checkpoint name (default: lstm_model_best.pth)"
@@ -100,6 +117,12 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "  # Custom architecture"
             echo "  $0 --hidden_size 256 --num_layers 3 --dropout 0.5"
+            echo ""
+            echo "  # Autoregressive mode with forecast horizon 5 (default)"
+            echo "  $0 --forecast_horizon 5 --autoregressive"
+            echo ""
+            echo "  # Many-to-one mode (disable autoregressive)"
+            echo "  $0 --no_autoregressive"
             echo ""
             echo "  # Custom save locations"
             echo "  $0 --model_save_dir models/experiments/exp1 --checkpoint_name exp1_model.pth"
@@ -132,6 +155,8 @@ echo "Learning Rate: $LEARNING_RATE"
 echo "Hidden Size: $HIDDEN_SIZE"
 echo "Num Layers: $NUM_LAYERS"
 echo "Dropout: $DROPOUT"
+echo "Forecast Horizon: $FORECAST_HORIZON"
+echo "Autoregressive: $AUTOREGRESSIVE"
 if [ -n "$MODEL_SAVE_DIR" ]; then
     echo "Model Save Dir: $MODEL_SAVE_DIR"
 fi
@@ -154,6 +179,13 @@ CMD="$CMD --learning_rate $LEARNING_RATE"
 CMD="$CMD --hidden_size $HIDDEN_SIZE"
 CMD="$CMD --num_layers $NUM_LAYERS"
 CMD="$CMD --dropout $DROPOUT"
+CMD="$CMD --forecast_horizon $FORECAST_HORIZON"
+
+if [ "$AUTOREGRESSIVE" = "true" ]; then
+    CMD="$CMD --autoregressive"
+else
+    CMD="$CMD --no_autoregressive"
+fi
 
 if [ -n "$MODEL_SAVE_DIR" ]; then
     CMD="$CMD --model_save_dir \"$MODEL_SAVE_DIR\""

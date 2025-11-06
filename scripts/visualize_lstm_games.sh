@@ -16,10 +16,10 @@ echo "=========================================="
 echo ""
 
 # Configuration
-MODEL_PATH="${MODEL_PATH:-models/lstm_model.pth}"
-DATA_PATH="${DATA_PATH:-data/processed/featured_data_with_scores.parquet}"
+MODEL_PATH="${MODEL_PATH:-models/lstm/lstm_model_best.pth}"
+DATA_PATH="${DATA_PATH:-data/splits/test.parquet}"
 MODEL_TYPE="${MODEL_TYPE:-lstm}"
-FEATURE_LIST="${FEATURE_LIST:-specified}"
+FEATURE_LIST="${FEATURE_LIST:-None}"
 TARGET_COL="${TARGET_COL:-Total_Gold_Difference}"
 SEQUENCE_LENGTH="${SEQUENCE_LENGTH:-15}"
 NUM_GAMES="${NUM_GAMES:-30}"

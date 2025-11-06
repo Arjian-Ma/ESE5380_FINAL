@@ -346,7 +346,7 @@ def build_xy_dataframe(timeline_dir: str, compute_f: bool = False) -> pd.DataFra
 
 def main():
     ap = argparse.ArgumentParser(description="Build LoL XY dataframe from timeline JSONs.")
-    ap.add_argument("--timeline_dir", type=str, default="data/raw/timeline_data", help="Directory with *_timeline.json files.")
+    ap.add_argument("--timeline_dir", type=str, default="timeline_data", help="Directory with *_timeline.json files.")
     ap.add_argument("--out", type=str, default="data/raw/xy_rows.parquet", help="Output path (.csv or .parquet). Defaults to Parquet format.")
     ap.add_argument("--compute_f", action="store_true", help="Compute Xf_this_frame via apply_f (stub).")
     args = ap.parse_args()

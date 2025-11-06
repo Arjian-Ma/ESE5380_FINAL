@@ -316,12 +316,14 @@ def add_player_scores(input_csv_path, output_csv_path=None):
     # Calculate team scores (sum of 5 players per team)
     print("\\n=== Calculating Team Scores ===")
     
-    # Blue team (Players 1-5)
+    # Blue team (Players 1-5) - CONSISTENT with build_xy_dataframe.py team mapping
+    # Participants 1-5 = Blue team (team=1, Riot's team ID 100)
     blue_offensive = sum(df[f'Player{i}_Offensive_Score'] for i in range(1, 6))
     blue_defensive = sum(df[f'Player{i}_Defensive_Score'] for i in range(1, 6))
     blue_overall = sum(df[f'Player{i}_Overall_Score'] for i in range(1, 6))
     
-    # Red team (Players 6-10)
+    # Red team (Players 6-10) - CONSISTENT with build_xy_dataframe.py team mapping
+    # Participants 6-10 = Red team (team=-1, Riot's team ID 200)
     red_offensive = sum(df[f'Player{i}_Offensive_Score'] for i in range(6, 11))
     red_defensive = sum(df[f'Player{i}_Defensive_Score'] for i in range(6, 11))
     red_overall = sum(df[f'Player{i}_Overall_Score'] for i in range(6, 11))
