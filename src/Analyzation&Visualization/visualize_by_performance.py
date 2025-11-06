@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Visualize 20 games from each performance category:
+Visualize games from each performance category:
 - Excellent: RMSE < 1,000
 - Good: 1,000 <= RMSE < 2,000
 - Moderate: 2,000 <= RMSE < 3,000
 - Challenging: RMSE > 3,000
+Supports both LSTM and Autoregressive models
 """
 
 import pandas as pd
@@ -12,39 +13,109 @@ import numpy as np
 import torch
 import matplotlib.pyplot as plt
 import sys
+import argparse
+import os
 sys.path.append('src')
 
-# Import from NN_autoregressive module
-import importlib.util
-spec = importlib.util.spec_from_file_location("NN_auto", "src/models/NN_autoregressive.py")
-NN_module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(NN_module)
-
-AutoregressiveHierarchicalPredictor = NN_module.AutoregressiveHierarchicalPredictor
-FeatureGroups = NN_module.FeatureGroups
+from models.lstm_model import LSTM, get_specified_features
 
 print("="*60)
 print("CATEGORIZING TEST GAMES BY PERFORMANCE")
 print("="*60)
 
+# Parse arguments
+parser = argparse.ArgumentParser(description='Visualize games by performance category')
+parser.add_argument('--model_path', type=str, required=True,
+                    help='Path to model checkpoint')
+parser.add_argument('--model_type', type=str, default='auto',
+                    choices=['auto', 'lstm', 'autoregressive'],
+                    help='Model type: auto (detect from checkpoint), lstm, or autoregressive')
+parser.add_argument('--data_path', type=str, default='data/processed/featured_data_with_scores.parquet',
+                    help='Path to featured data (default: data/processed/featured_data_with_scores.parquet)')
+parser.add_argument('--feature_list', type=str, default=None,
+                    help='Feature list: "specified", CSV path, or comma-separated (default: auto-detect)')
+parser.add_argument('--target_col', type=str, default='Total_Gold_Difference',
+                    help='Target column name (default: Total_Gold_Difference)')
+parser.add_argument('--sequence_length', type=int, default=15,
+                    help='Sequence length for LSTM models (default: 15)')
+parser.add_argument('--games_per_category', type=int, default=20,
+                    help='Number of games to visualize per category (default: 20)')
+parser.add_argument('--forecast_horizon', type=int, default=None,
+                    help='Forecast horizon for autoregressive models (default: from checkpoint)')
+parser.add_argument('--output_dir', type=str, default=None,
+                    help='Output directory for plots (default: results/)')
+
+args = parser.parse_args()
+
 # Load data
-print("\nLoading data...")
-df = pd.read_parquet("Data/processed/featured_data.parquet")
+print(f"\nLoading data from {args.data_path}...")
+if args.data_path.endswith('.parquet'):
+    df = pd.read_parquet(args.data_path)
+else:
+    df = pd.read_csv(args.data_path)
 
-leakage_features = [
-    'Total_Minions_Killed_Difference',
-    'Total_Jungle_Minions_Killed_Difference',
-    'Total_Kill_Difference',
-    'Total_Assist_Difference',
-    'Elite_Monster_Killed_Difference',
-    'Buildings_Taken_Difference',
-    'Total_Xp_Difference_Last_Time_Frame',
-]
+print(f"✓ Loaded {len(df)} rows")
 
-df_clean = df.drop(columns=[f for f in leakage_features if f in df.columns], errors='ignore')
+# Load model checkpoint
+print(f"\nLoading model from {args.model_path}...")
+checkpoint = torch.load(args.model_path, map_location='cpu', weights_only=False)
+print(f"✓ Checkpoint loaded")
+
+# Detect model type if auto
+if args.model_type == 'auto':
+    if 'forecast_horizon' in checkpoint or 'scaler_dict' in checkpoint:
+        args.model_type = 'autoregressive'
+    elif 'input_size' in checkpoint:
+        args.model_type = 'lstm'
+    else:
+        raise ValueError(f"Could not auto-detect model type from checkpoint. Keys: {list(checkpoint.keys())}")
+
+print(f"✓ Model type: {args.model_type}")
+
+# Get feature list for LSTM
+if args.model_type == 'lstm':
+    if args.feature_list is None:
+        # Priority: checkpoint > get_specified_features()
+        if 'feature_list' in checkpoint:
+            feature_cols = checkpoint['feature_list']
+            print(f"✓ Using feature list from checkpoint ({len(feature_cols)} features)")
+        else:
+            feature_cols = get_specified_features()
+            print(f"✓ Using specified features from LSTM model ({len(feature_cols)} features)")
+    elif args.feature_list == 'specified':
+        feature_cols = get_specified_features()
+        print(f"✓ Using specified features ({len(feature_cols)} features)")
+    elif args.feature_list.endswith('.csv'):
+        # Load from CSV using same logic as get_specified_features()
+        feature_df = pd.read_csv(args.feature_list)
+        if 'feature' in feature_df.columns:
+            feature_col = 'feature'
+        elif 'Feature' in feature_df.columns:
+            feature_col = 'Feature'
+        else:
+            feature_col = feature_df.columns[0]
+        feature_cols = feature_df[feature_col].dropna().tolist()
+        print(f"✓ Loaded {len(feature_cols)} features from CSV: {args.feature_list}")
+        print(f"  Features in order: {feature_cols[:5]}..." if len(feature_cols) > 5 else f"  Features: {feature_cols}")
+    else:
+        feature_cols = [f.strip() for f in args.feature_list.split(',')]
+        print(f"✓ Using provided feature list ({len(feature_cols)} features)")
+    
+    # Filter features that exist in data, maintaining order
+    available_features = [f for f in feature_cols if f in df.columns]
+    missing_features = [f for f in feature_cols if f not in df.columns]
+    if missing_features:
+        print(f"⚠ Warning: {len(missing_features)} features missing from data: {missing_features[:5]}...")
+    feature_cols = available_features
+    print(f"✓ Using {len(feature_cols)} available features (order maintained)")
 
 # Split data
-unique_matches = df_clean['match_id'].unique()
+if 'test_matches' in checkpoint:
+    test_matches = checkpoint['test_matches']
+    print(f"✓ Using test matches from checkpoint ({len(test_matches)} games)")
+else:
+    print("Creating test split...")
+    unique_matches = df['match_id'].unique()
 np.random.seed(42)
 shuffled_matches = np.random.permutation(unique_matches)
 
@@ -52,14 +123,56 @@ n_train = int(len(unique_matches) * 0.7)
 n_val = int(len(unique_matches) * 0.15)
 
 test_matches = shuffled_matches[n_train + n_val:]
-test_df = df_clean[df_clean['match_id'].isin(test_matches)].copy()
+    print(f"✓ Created test split: {len(test_matches)} games")
 
-print(f"✓ Test set: {len(test_matches)} matches")
+test_df = df[df['match_id'].isin(test_matches)].copy()
 
-# Load model
-checkpoint = torch.load('results/autoregressive_hierarchical_model.pth', weights_only=False)
+# Initialize feature scaler (will be set for LSTM models)
+feature_scaler = None
+
+# Initialize model based on type
+if args.model_type == 'lstm':
+    # Load LSTM model
+    input_size = checkpoint['input_size']
+    hidden_size = checkpoint.get('hidden_size', 128)
+    num_layers = checkpoint.get('num_layers', 2)
+    dropout = checkpoint.get('dropout', 0.4)
+    
+    model = LSTM(
+        input_size=input_size,
+        hidden_size=hidden_size,
+        num_layers=num_layers,
+        dropout=dropout,
+        output_size=1
+    )
+    model.load_state_dict(checkpoint['model_state_dict'])
+    model.eval()
+    
+    # Load feature scaler if available
+    if 'feature_scaler' in checkpoint:
+        import pickle
+        import io
+        scaler_buffer = io.BytesIO(checkpoint['feature_scaler'])
+        feature_scaler = pickle.load(scaler_buffer)
+        print(f"✓ Feature scaler loaded from checkpoint")
+    else:
+        print(f"⚠ Warning: No feature scaler found in checkpoint. Features will not be scaled!")
+        print(f"   This may cause incorrect predictions if model was trained with scaled features.")
+    
+    print(f"✓ LSTM model loaded: input_size={input_size}, hidden_size={hidden_size}, layers={num_layers}")
+    
+elif args.model_type == 'autoregressive':
+    # Load autoregressive model
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("NN_auto", "src/models/NN_autoregressive.py")
+    NN_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(NN_module)
+    
+    AutoregressiveHierarchicalPredictor = NN_module.AutoregressiveHierarchicalPredictor
+    FeatureGroups = NN_module.FeatureGroups
+    
 scaler_dict = checkpoint['scaler_dict']
-forecast_horizon = checkpoint['forecast_horizon']
+    forecast_horizon = args.forecast_horizon if args.forecast_horizon else checkpoint.get('forecast_horizon', 5)
 
 fg = FeatureGroups()
 model = AutoregressiveHierarchicalPredictor(fg, hidden_dim=32, lstm_layers=1, forecast_horizon=forecast_horizon)
@@ -68,13 +181,80 @@ model.eval()
 
 target_mean = scaler_dict['target_mean']
 target_std = scaler_dict['target_std']
-
-print(f"✓ Model loaded")
+    print(f"✓ Autoregressive model loaded: forecast_horizon={forecast_horizon}")
 
 # Helper function to predict a game
 def predict_game(match_id, game_data):
     total_frames = len(game_data)
-    if total_frames < 15:
+    
+    if args.model_type == 'lstm':
+        if total_frames < args.sequence_length:
+            return None
+        
+        # LSTM: Create sliding window predictions
+        predictions_list = []
+        actuals_list = []
+        frames_list = []
+        
+        for start_idx in range(total_frames - args.sequence_length + 1):
+            end_idx = start_idx + args.sequence_length
+            sequence_data = game_data.iloc[start_idx:end_idx]
+            
+            # Extract features
+            feature_values = sequence_data[feature_cols].values
+            
+            # Check for NaN
+            if np.isnan(feature_values).any():
+                feature_values = np.nan_to_num(feature_values, nan=0.0)
+            
+            # Apply feature scaling if scaler is available (IMPORTANT: model was trained on scaled features!)
+            if feature_scaler is not None:
+                # Reshape for scaling: (seq_len, features) -> (seq_len * features,)
+                original_shape = feature_values.shape
+                reshaped = feature_values.reshape(-1, feature_values.shape[-1])
+                scaled = feature_scaler.transform(reshaped)
+                feature_values = scaled.reshape(original_shape)
+            
+            # Convert to tensor
+            sequence_tensor = torch.FloatTensor(feature_values).unsqueeze(0)
+            length_tensor = torch.LongTensor([args.sequence_length])
+            
+            # Predict
+            with torch.no_grad():
+                pred = model(sequence_tensor, length_tensor).squeeze().item()
+            
+            # Get actual value (last frame of sequence)
+            actual = sequence_data[args.target_col].iloc[-1]
+            frame_idx = sequence_data['frame_idx'].iloc[-1]
+            
+            predictions_list.append(pred)
+            actuals_list.append(actual)
+            frames_list.append(frame_idx)
+        
+        if len(predictions_list) == 0:
+            return None
+        
+        predictions = np.array(predictions_list)
+        actuals = np.array(actuals_list)
+        frames = np.array(frames_list)
+        
+        # Calculate RMSE for this game
+        rmse = np.sqrt(np.mean((actuals - predictions) ** 2))
+        
+        return {
+            'match_id': match_id,
+            'real_full': game_data[args.target_col].values,
+            'frames_full': game_data['frame_idx'].values,
+            'cutoff_frame': None,
+            'predicted': predictions,
+            'actuals': actuals,
+            'frames': frames,
+            'rmse': rmse,
+            'model_type': 'lstm'
+        }
+    
+    elif args.model_type == 'autoregressive':
+        if total_frames < forecast_horizon + 10:
         return None
     
     cutoff_frame = total_frames - forecast_horizon
@@ -84,7 +264,7 @@ def predict_game(match_id, game_data):
     # Extract and normalize features
     x1_seq = input_data[fg.damage_features].values
     x2_seq = input_data[fg.vision_features].values
-    y_history = input_data['Total_Gold_Difference'].values
+        y_history = input_data[args.target_col].values
     
     def normalize_feature(data, key):
         mean = scaler_dict.get(f'{key}_mean', 0)
@@ -131,19 +311,20 @@ def predict_game(match_id, game_data):
         predictions = model(batch_input)
         predictions_denorm = predictions[0].numpy() * target_std + target_mean
     
-    real_last = target_data['Total_Gold_Difference'].values
+        real_last = target_data[args.target_col].values
     min_len = min(len(real_last), len(predictions_denorm))
     rmse = np.sqrt(np.mean((real_last[:min_len] - predictions_denorm[:min_len]) ** 2))
     
     return {
         'match_id': match_id,
-        'real_full': game_data['Total_Gold_Difference'].values,
+            'real_full': game_data[args.target_col].values,
         'frames_full': game_data['frame_idx'].values,
         'cutoff_frame': cutoff_frame,
         'predicted_last': predictions_denorm,
         'real_last': real_last,
         'frames_last': target_data['frame_idx'].values,
-        'rmse': rmse
+            'rmse': rmse,
+            'model_type': 'autoregressive'
     }
 
 # Categorize all test games
@@ -184,13 +365,13 @@ print(f"Good (1,000 ≤ RMSE < 2,000):   {len(categories['good'])} games")
 print(f"Moderate (2,000 ≤ RMSE < 3,000): {len(categories['moderate'])} games")
 print(f"Challenging (RMSE ≥ 3,000):    {len(categories['challenging'])} games")
 
-# Select 20 games from each category
+# Select games from each category
 np.random.seed(400)
 
 selected_by_category = {}
 for cat_name, games in categories.items():
-    if len(games) >= 20:
-        selected_by_category[cat_name] = np.random.choice(len(games), size=20, replace=False)
+    if len(games) >= args.games_per_category:
+        selected_by_category[cat_name] = np.random.choice(len(games), size=args.games_per_category, replace=False)
     else:
         selected_by_category[cat_name] = list(range(len(games)))
     print(f"Selected {len(selected_by_category[cat_name])} games from '{cat_name}' category")
@@ -210,15 +391,54 @@ category_colors = {
     'challenging': 'red'
 }
 
+# Determine output directory
+if args.output_dir:
+    output_dir = args.output_dir
+else:
+    model_basename = os.path.basename(args.model_path).replace('.pth', '')
+    output_dir = f'results/{model_basename}_by_performance'
+
+os.makedirs(output_dir, exist_ok=True)
+
 for cat_name, indices in selected_by_category.items():
+    if len(indices) == 0:
+        print(f"\nSkipping '{cat_name}' category - no games available")
+        continue
+    
     print(f"\nCreating visualization for '{cat_name}' category...")
     
-    fig = plt.figure(figsize=(24, 20))
+    num_games = len(indices)
+    cols = 4
+    rows = (num_games + cols - 1) // cols
+    
+    fig = plt.figure(figsize=(24, 4*rows))
     
     for plot_idx, game_idx in enumerate(indices):
         game = categories[cat_name][game_idx]
-        ax = plt.subplot(5, 4, plot_idx + 1)
+        ax = plt.subplot(rows, cols, plot_idx + 1)
         
+        if game['model_type'] == 'lstm':
+            # LSTM visualization
+            frames_full = game['frames_full']
+            real_full = game['real_full']
+            frames_pred = game['frames']
+            predictions = game['predicted']
+            actuals = game['actuals']
+            
+            # Plot full real trajectory
+            ax.plot(frames_full, real_full, 'b-', 
+                   label='Actual', linewidth=2, marker='o', markersize=2.5, alpha=0.6)
+            
+            # Plot predictions
+            ax.plot(frames_pred, predictions, 'r--', 
+                   label='Predicted', linewidth=2, marker='D', markersize=4, alpha=0.8)
+            
+            # Plot actuals at prediction points
+            ax.plot(frames_pred, actuals, color=category_colors[cat_name], marker='*',
+                   label='Actual (at pred)', markersize=6, alpha=0.9, zorder=5, linestyle='None')
+        
+        elif game['model_type'] == 'autoregressive':
+            # Autoregressive visualization
         real_full = game['real_full']
         frames_full = game['frames_full']
         cutoff = game['cutoff_frame']
@@ -256,19 +476,20 @@ for cat_name, indices in selected_by_category.items():
         ax.grid(True, alpha=0.3)
         ax.tick_params(labelsize=6)
     
-    plt.suptitle(f'{category_titles[cat_name]} - Endgame Forecasting', 
+    model_name = os.path.basename(args.model_path).replace('.pth', '').replace('_', ' ').title()
+    plt.suptitle(f'{category_titles[cat_name]} - {model_name}', 
                  fontsize=18, fontweight='bold', y=0.995)
     plt.tight_layout()
-    plt.savefig(f'results/endgame_{cat_name}_games.png', dpi=300, bbox_inches='tight')
-    print(f"  ✓ Saved to: results/endgame_{cat_name}_games.png")
+    
+    output_path = os.path.join(output_dir, f'{cat_name}_games.png')
+    plt.savefig(output_path, dpi=300, bbox_inches='tight')
+    print(f"  ✓ Saved to: {output_path}")
     plt.close()
 
 print(f"\n{'='*60}")
 print("ALL VISUALIZATIONS COMPLETE")
 print(f"{'='*60}")
-print("\nGenerated files:")
-print("  1. results/endgame_excellent_games.png  - 20 games with RMSE < 1,000")
-print("  2. results/endgame_good_games.png       - 20 games with 1,000 ≤ RMSE < 2,000")
-print("  3. results/endgame_moderate_games.png   - 20 games with 2,000 ≤ RMSE < 3,000")
-print("  4. results/endgame_challenging_games.png - 20 games with RMSE ≥ 3,000")
-
+print(f"\nGenerated files in {output_dir}/:")
+for cat_name in ['excellent', 'good', 'moderate', 'challenging']:
+    if len(selected_by_category.get(cat_name, [])) > 0:
+        print(f"  - {cat_name}_games.png  - {len(selected_by_category[cat_name])} games with {category_titles[cat_name]}")

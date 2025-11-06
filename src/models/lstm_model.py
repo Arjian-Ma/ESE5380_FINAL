@@ -419,43 +419,19 @@ class Trainer:
         
         plt.show()
 
-def create_lstm_model(
-    input_size: int,
-    hidden_size: int = 128,
-    num_layers: int = 2,
-    dropout: float = 0.2,
-    output_size: int = 1,
-    bidirectional: bool = False
-) -> LSTM:
-    """
-    Create an LSTM model with specified parameters
-    
-    Args:
-        input_size: Number of input features
-        hidden_size: LSTM hidden state size
-        num_layers: Number of LSTM layers
-        dropout: Dropout rate
-        output_size: Number of output targets
-        bidirectional: Whether to use bidirectional LSTM
-        
-    Returns:
-        Initialized LSTM model
-    """
-    model = LSTM(
-        input_size=input_size,
-        hidden_size=hidden_size,
-        num_layers=num_layers,
-        dropout=dropout,
-        output_size=output_size,
-        bidirectional=bidirectional
-    )
-    
-    return model
 
 # Simple training function
-def train_lstm(train_loader, val_loader, test_loader, input_size, num_epochs=50):
+def train_lstm(
+    train_loader, val_loader, test_loader, input_size,
+    num_epochs=50, feature_list=None, patience=5,
+    batch_size=32, sequence_length=15, learning_rate=0.001,
+    hidden_size=128, num_layers=2, dropout=0.4,
+    model_save_dir=None, checkpoint_name="lstm_model.pth",
+    best_checkpoint_name="lstm_model_best.pth", curve_save_path=None,
+    feature_scaler=None  # Scaler for saving in checkpoint
+):
     """
-    Simple training function for LSTM model
+    Simple training function for LSTM model with early stopping and best model saving
     
     Args:
         train_loader: Training data loader
@@ -463,23 +439,57 @@ def train_lstm(train_loader, val_loader, test_loader, input_size, num_epochs=50)
         test_loader: Test data loader
         input_size: Number of input features
         num_epochs: Number of training epochs
+        feature_list: List of feature names (for saving to checkpoint)
+        patience: Early stopping patience (number of epochs with no improvement)
+        batch_size: Batch size (for reference, already set in dataloader)
+        sequence_length: Sequence length (for reference, already set in dataloader)
+        learning_rate: Learning rate for optimizer
+        hidden_size: LSTM hidden state size
+        num_layers: Number of LSTM layers
+        dropout: Dropout rate
+        model_save_dir: Directory to save models (default: models/)
+        checkpoint_name: Name for final model checkpoint
+        best_checkpoint_name: Name for best model checkpoint
+        curve_save_path: Path to save training curves plot
     """
-    # Create model
-    model = LSTM(input_size=input_size, hidden_size=128, num_layers=2,dropout=0.4)
+    # Create model with customizable architecture
+    model = LSTM(
+        input_size=input_size,
+        hidden_size=hidden_size,
+        num_layers=num_layers,
+        dropout=dropout
+    )
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     model.to(device)
     
-    # Loss and optimizer
+    # Loss and optimizer with customizable learning rate
     criterion = nn.MSELoss()
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+    optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
     
     # Training history
     train_losses = []
     val_losses = []
     test_losses = []
     
+    # Early stopping and best model tracking
+    best_val_loss = float('inf')
+    patience_counter = 0
+    best_model_state = None
+    best_epoch = 0
+    
+    # Get paths for saving
+    if model_save_dir is None:
+        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        models_dir = os.path.join(project_root, "models")
+    else:
+        models_dir = model_save_dir
+    
+    os.makedirs(models_dir, exist_ok=True)
+    best_model_path = os.path.join(models_dir, best_checkpoint_name)
+    
     print(f"Training LSTM model on {device}")
     print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+    print(f"Early stopping patience: {patience} epochs")
     
     # Training loop with progress bar
     for epoch in tqdm(range(num_epochs), desc="Training", unit="epoch"):
@@ -557,36 +567,110 @@ def train_lstm(train_loader, val_loader, test_loader, input_size, num_epochs=50)
         test_rmse = np.sqrt(avg_test_loss)
         
         # Print progress
-        # if (epoch + 1) % 5 == 0:
         print(f"Epoch {epoch+1}/{num_epochs}:")
         print(f"  Train Loss: {avg_train_loss:.6f} (RMSE: {train_rmse:.6f})")
         print(f"  Val Loss: {avg_val_loss:.6f} (RMSE: {val_rmse:.6f})")
         print(f"  Test Loss: {avg_test_loss:.6f} (RMSE: {test_rmse:.6f})")
+        
+        # Check for improvement and save best model
+        if avg_val_loss < best_val_loss:
+            best_val_loss = avg_val_loss
+            patience_counter = 0
+            best_epoch = epoch + 1
+            # Save best model state
+            best_model_state = {
+                'model_state_dict': model.state_dict().copy(),
+                'optimizer_state_dict': optimizer.state_dict().copy(),
+                'epoch': epoch + 1,
+                'val_loss': avg_val_loss,
+                'train_loss': avg_train_loss,
+                'test_loss': avg_test_loss
+            }
+            
+            # Save best model checkpoint
+            checkpoint = {
+                'model_state_dict': model.state_dict(),
+                'optimizer_state_dict': optimizer.state_dict(),
+                'train_losses': train_losses.copy(),
+                'val_losses': val_losses.copy(),
+                'test_losses': test_losses.copy(),
+                'input_size': input_size,
+                'epoch': epoch + 1,
+                'best_val_loss': best_val_loss,
+            }
+            if feature_list is not None:
+                checkpoint['feature_list'] = feature_list
+            if feature_scaler is not None:
+                # Save scaler for feature normalization during testing
+                import pickle
+                import io
+                scaler_buffer = io.BytesIO()
+                pickle.dump(feature_scaler, scaler_buffer)
+                checkpoint['feature_scaler'] = scaler_buffer.getvalue()
+            
+            torch.save(checkpoint, best_model_path)
+            print(f"  ✓ Best model saved! (Val Loss: {best_val_loss:.6f})")
+        else:
+            patience_counter += 1
+            print(f"  No improvement for {patience_counter}/{patience} epochs")
+        
+        # Early stopping
+        if patience_counter >= patience:
+            print(f"\n⏹ Early stopping triggered at epoch {epoch+1}")
+            print(f"   Best validation loss: {best_val_loss:.6f} at epoch {best_epoch}")
+            # Load best model
+            if best_model_state is not None:
+                model.load_state_dict(best_model_state['model_state_dict'])
+                optimizer.load_state_dict(best_model_state['optimizer_state_dict'])
+                print(f"   ✓ Restored best model from epoch {best_epoch}")
+            break
     
-    # Final results with RMSE
+    # Note: If early stopping occurred, we already loaded the best model above
+    # If training completed without early stopping, the current model is the final model
+    
+    # Final results with RMSE (use best validation loss)
+    best_val_rmse = np.sqrt(best_val_loss)
     final_train_rmse = np.sqrt(train_losses[-1])
     final_val_rmse = np.sqrt(val_losses[-1])
     final_test_rmse = np.sqrt(test_losses[-1])
     
-    print(f"\nFinal Results:")
-    print(f"  Train Loss: {train_losses[-1]:.6f} (RMSE: {final_train_rmse:.6f})")
-    print(f"  Val Loss: {val_losses[-1]:.6f} (RMSE: {final_val_rmse:.6f})")
-    print(f"  Test Loss: {test_losses[-1]:.6f} (RMSE: {final_test_rmse:.6f})")
+    print(f"\n{'='*60}")
+    print(f"Final Results:")
+    print(f"  Best Val Loss: {best_val_loss:.6f} (RMSE: {best_val_rmse:.6f}) at epoch {best_epoch}")
+    print(f"  Final Train Loss: {train_losses[-1]:.6f} (RMSE: {final_train_rmse:.6f})")
+    print(f"  Final Val Loss: {val_losses[-1]:.6f} (RMSE: {final_val_rmse:.6f})")
+    print(f"  Final Test Loss: {test_losses[-1]:.6f} (RMSE: {final_test_rmse:.6f})")
+    print(f"{'='*60}")
     
-    # Save model
-    # Get the project root directory
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    models_dir = os.path.join(project_root, "models")
-    os.makedirs(models_dir, exist_ok=True)
-    model_path = os.path.join(models_dir, "lstm_model.pth")
-    torch.save({
+    # Save final model (best model)
+    model_path = os.path.join(models_dir, checkpoint_name)
+    
+    checkpoint = {
         'model_state_dict': model.state_dict(),
+        'optimizer_state_dict': optimizer.state_dict(),
         'train_losses': train_losses,
         'val_losses': val_losses,
         'test_losses': test_losses,
-        'input_size': input_size
-    }, model_path)
-    print(f"Model saved to: {model_path}")
+        'input_size': input_size,
+        'best_val_loss': best_val_loss,
+        'best_epoch': best_epoch,
+    }
+    
+    # Save feature list if provided (for consistent testing)
+    if feature_list is not None:
+        checkpoint['feature_list'] = feature_list
+    
+    # Save scaler for feature normalization during testing
+    if feature_scaler is not None:
+        import pickle
+        import io
+        scaler_buffer = io.BytesIO()
+        pickle.dump(feature_scaler, scaler_buffer)
+        checkpoint['feature_scaler'] = scaler_buffer.getvalue()
+    
+    torch.save(checkpoint, model_path)
+    print(f"✓ Final model saved to: {model_path}")
+    print(f"✓ Best model checkpoint saved to: {best_model_path}")
     
     # Plot results
     plt.figure(figsize=(12, 4))
@@ -611,8 +695,14 @@ def train_lstm(train_loader, val_loader, test_loader, input_size, num_epochs=50)
     plt.grid(True)
     
     plt.tight_layout()
-    plot_path = os.path.join(models_dir, "training_curves.png")
+    if curve_save_path is None:
+        plot_path = os.path.join(models_dir, "training_curves.png")
+    else:
+        plot_path = curve_save_path
+        os.makedirs(os.path.dirname(plot_path) if os.path.dirname(plot_path) else '.', exist_ok=True)
+    
     plt.savefig(plot_path, dpi=300, bbox_inches='tight')
+    print(f"✓ Training curves saved to: {plot_path}")
     plt.show()
     
     return model, train_losses, val_losses, test_losses
@@ -635,86 +725,98 @@ def load_lstm_model(model_path="models/lstm_model.pth"):
     
     return model, checkpoint
 
-def train_with_data_splits(feature_cols=None):
+def prepare_data_loaders(feature_list=None, batch_size=32, sequence_length=15):
     """
-    Complete training pipeline using data splits with featured_data_with_scores.parquet
+    Combined function: Select features and create data loaders in one step
     
     Args:
-        feature_cols: List of feature columns to use. If None, auto-detect features.
+        feature_list: Can be:
+            - None: Auto-detect all features from train.parquet
+            - List of feature names: Use these features (verified against data)
+            - CSV path string: Load features from CSV file
+            - 'specified': Use hardcoded specified features
+        batch_size: Batch size for data loaders
+        sequence_length: Sequence length for LSTM
+        
+    Returns:
+        Tuple of (train_loader, val_loader, test_loader, input_size, feature_cols)
     """
-    try:
-        # Import dataloader functions
-        import sys
-        import os
-        sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from data.dataloader import load_data_splits, create_dataloaders
-        import pandas as pd
+    import sys
+    import os
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from data.dataloader import load_data_splits, create_dataloaders
+    
+    print("Loading data splits...")
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    data_splits_path = os.path.join(project_root, "data", "splits")
+    train_data, val_data, test_data = load_data_splits(data_splits_path)
+    
+    print(f"Train data shape: {train_data.shape}")
+    print(f"Available columns: {len(train_data.columns)}")
+    
+    # Handle CSV path string
+    if isinstance(feature_list, str) and feature_list.endswith('.csv'):
+        feature_list = get_specified_features(csv_path=feature_list)
+    elif feature_list == 'specified':
+        feature_list = get_specified_features()
+    
+    # Select/verify features
+    y_targets = ['Total_Gold_Difference']
+    metadata_cols = ['match_id', 'frame_idx', 'timestamp']
+    exclude_cols = y_targets + metadata_cols
+    
+    if feature_list is not None:
+        # Verify features exist in train.parquet and maintain order
+        print(f"Verifying {len(feature_list)} specified features exist in train.parquet...")
         
-        print("Loading data splits...")
-        # Get the project root directory (two levels up from this file)
-        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        data_splits_path = os.path.join(project_root, "data", "splits")
-        train_data, val_data, test_data = load_data_splits(data_splits_path)
+        available_features = set(train_data.columns)
+        verified_features = []
+        missing_features = []
         
-        # Check if we have the scored data
-        print(f"Train data shape: {train_data.shape}")
-        print(f"Available columns: {len(train_data.columns)}")
+        for feat in feature_list:
+            if feat in available_features:
+                verified_features.append(feat)
+            else:
+                missing_features.append(feat)
         
-        # Auto-detect features if not provided
-        if feature_cols is None:
-            # Exclude target and metadata columns
-            exclude_cols = ['Total_Gold_Difference', 'Total_Xp_Difference', 'match_id', 'frame_idx', 'timestamp']
-            feature_cols = [col for col in train_data.columns if col not in exclude_cols]
-            print(f"Auto-detected {len(feature_cols)} features")
-        else:
-            print(f"Using {len(feature_cols)} specified features")
+        if missing_features:
+            print(f"⚠ Warning: {len(missing_features)} features not found in train.parquet:")
+            print(f"  Missing: {missing_features[:5]}..." if len(missing_features) > 5 else f"  Missing: {missing_features}")
         
-        print(f"First 10 features: {feature_cols[:10]}")
-        
-        # Create data loaders with specified features
-        print("Creating data loaders...")
-        train_loader, val_loader, test_loader = create_dataloaders(
-            train_data=train_data,
-            val_data=val_data,
-            test_data=test_data,
-            model_type='lstm',
-            batch_size=32,
-            sequence_length=15,
-            target_cols=['Total_Gold_Difference'],
-            feature_cols=feature_cols,  # Pass the feature columns
-            remove_leakage=False  # Don't remove leakage features when using specified features
-        )
-        
-        # Get input size from first batch
-        sample_batch = next(iter(train_loader))
-        input_size = sample_batch['sequences'].shape[-1]
-        
-        print(f"Input size: {input_size}")
-        print(f"Training batches: {len(train_loader)}")
-        print(f"Validation batches: {len(val_loader)}")
-        print(f"Test batches: {len(test_loader)}")
-        
-        # Train model
-        print("Starting training...")
-        model, train_losses, val_losses, test_losses = train_lstm(
-            train_loader=train_loader,
-            val_loader=val_loader,
-            test_loader=test_loader,
-            input_size=input_size,
-            num_epochs=50
-        )
-        
-        return model, train_losses, val_losses, test_losses
-        
-    except FileNotFoundError as e:
-        print(f"❌ Error: {e}")
-        print("Please make sure you have:")
-        print("1. Run data_featuring_score.py to create featured_data_with_scores.parquet")
-        print("2. Run dataloader.py to create data splits")
-        return None, None, None, None
-    except Exception as e:
-        print(f"❌ Error during training: {e}")
-        return None, None, None, None
+        feature_cols = verified_features
+        print(f"✓ Using {len(feature_cols)} verified features (maintaining order)")
+    else:
+        # Auto-detect: use all features except Y targets and metadata
+        feature_cols = [col for col in train_data.columns if col not in exclude_cols]
+        print(f"✓ Auto-detected {len(feature_cols)} features from train.parquet")
+    
+    print(f"Y targets: {y_targets}")
+    print(f"First 10 features: {feature_cols[:10]}")
+    
+    # Create data loaders
+    print("Creating data loaders...")
+    train_loader, val_loader, test_loader = create_dataloaders(
+        train_data=train_data,
+        val_data=val_data,
+        test_data=test_data,
+        model_type='lstm',
+        batch_size=batch_size,
+        sequence_length=sequence_length,
+        target_cols=y_targets,
+        feature_cols=feature_cols,
+        remove_leakage=False
+    )
+    
+    # Get input size from first batch
+    sample_batch = next(iter(train_loader))
+    input_size = sample_batch['sequences'].shape[-1]
+    
+    print(f"Input size: {input_size}")
+    print(f"Training batches: {len(train_loader)}")
+    print(f"Validation batches: {len(val_loader)}")
+    print(f"Test batches: {len(test_loader)}")
+    
+    return train_loader, val_loader, test_loader, input_size, feature_cols
 
 def get_available_features(data_path="data/processed/featured_data_with_scores.parquet"):
     """
@@ -756,12 +858,49 @@ def get_available_features(data_path="data/processed/featured_data_with_scores.p
         print(f"❌ Error: {e}")
         return None
 
-def get_specified_features():
+def get_specified_features(csv_path=None):
     """
     Get the specific features you want to use for training
-    Returns the exact feature list you specified
+    
+    Args:
+        csv_path: Optional path to CSV file with feature list. If None, returns hardcoded features.
+                  CSV should have a 'feature' column with feature names.
+    
+    Returns:
+        List of feature names in the order they appear in CSV or hardcoded list
     """
-    # Your specified features (excluding metadata and targets)
+    if csv_path is not None:
+        # Load features from CSV file
+        import pandas as pd
+        import os
+        
+        if not os.path.exists(csv_path):
+            print(f"❌ Warning: CSV file not found: {csv_path}")
+            print("Falling back to hardcoded features")
+            csv_path = None
+        else:
+            try:
+                df = pd.read_csv(csv_path)
+                
+                # Try different possible column names
+                if 'feature' in df.columns:
+                    feature_col = 'feature'
+                elif 'Feature' in df.columns:
+                    feature_col = 'Feature'
+                else:
+                    # Use first column
+                    feature_col = df.columns[0]
+                
+                features = df[feature_col].dropna().tolist()
+                print(f"✓ Loaded {len(features)} features from CSV: {csv_path}")
+                print(f"  Features in order: {features[:5]}..." if len(features) > 5 else f"  Features: {features}")
+                return features
+            except Exception as e:
+                print(f"❌ Error loading CSV: {e}")
+                print("Falling back to hardcoded features")
+                csv_path = None
+    
+    # Default hardcoded features (excluding metadata and targets)
     specified_features = [
         # Damage features
         'Total_Gold_Difference_Last_Time_Frame',
@@ -813,113 +952,209 @@ def get_specified_features():
     
     return specified_features
 
-def train_with_specified_features():
-    """
-    Train LSTM with your exact specified features
-    """
-    # Get your specified features
-    selected_features = get_specified_features()
-    
-    print(f"Using {len(selected_features)} specified features:")
-    print(f"Features: {selected_features}")
-    
-    # Train with specified features
-    return train_with_data_splits(feature_cols=selected_features)
 
-def train_with_selected_features(feature_selection='all'):
+def main(
+    feature_list=None,
+    num_epochs=50,
+    patience=5,
+    batch_size=32,
+    sequence_length=15,
+    learning_rate=0.001,
+    hidden_size=128,
+    num_layers=2,
+    dropout=0.4,
+    model_save_dir=None,
+    checkpoint_name="lstm_model.pth",
+    best_checkpoint_name="lstm_model_best.pth",
+    curve_save_path=None
+):
     """
-    Train LSTM with different feature selections
+    Main function to train LSTM model
     
     Args:
-        feature_selection: 'all', 'team_only', 'scores_only', 'spatial_only', 'specified', or custom list
-    """
-    # Get available features
-    features = get_available_features()
-    if features is None:
-        return None, None, None, None
-    
-    # Select features based on choice
-    if feature_selection == 'all':
-        selected_features = features['all_features']
-    elif feature_selection == 'team_only':
-        selected_features = features['team_aggregates']
-    elif feature_selection == 'scores_only':
-        selected_features = features['player_scores'] + features['team_scores']
-    elif feature_selection == 'spatial_only':
-        selected_features = features['spatial_features']
-    elif feature_selection == 'specified':
-        selected_features = get_specified_features()
-    elif isinstance(feature_selection, list):
-        selected_features = feature_selection
-    else:
-        print(f"❌ Unknown feature selection: {feature_selection}")
-        return None, None, None, None
-    
-    print(f"\nSelected {len(selected_features)} features for training")
-    print(f"First 10: {selected_features[:10]}")
-    
-    # Train with selected features
-    return train_with_data_splits(feature_cols=selected_features)
-
-# Main training function
-def main():
-    """
-    Main function to train LSTM model with your specified features
+        feature_list: Can be:
+            - None: Auto-detect all features from train.parquet
+            - List of feature names: Use these features
+            - CSV path string (e.g., "data/Feature_Selection_RFE/best_features_rfe.csv"): Load from CSV
+            - 'specified': Use hardcoded specified features
+        num_epochs: Number of training epochs
+        patience: Early stopping patience (number of epochs with no improvement)
+        batch_size: Batch size for training
+        sequence_length: Length of input sequences
+        learning_rate: Learning rate for optimizer
+        hidden_size: LSTM hidden state size
+        num_layers: Number of LSTM layers
+        dropout: Dropout rate
+        model_save_dir: Directory to save models (default: models/)
+        checkpoint_name: Name for final model checkpoint (default: lstm_model.pth)
+        best_checkpoint_name: Name for best model checkpoint (default: lstm_model_best.pth)
+        curve_save_path: Path to save training curves plot (default: models/training_curves.png)
     """
     print("🚀 LSTM Training for League of Legends Gold Difference Prediction")
     print("=" * 60)
     
     try:
-        # Train with your specified features
-        print("Training with your exact 29 specified features...")
-        model, train_losses, val_losses, test_losses = train_with_specified_features()
+        # Select features and create data loaders (combined function)
+        train_loader, val_loader, test_loader, input_size, feature_cols = prepare_data_loaders(
+            feature_list, batch_size=batch_size, sequence_length=sequence_length
+        )
         
-        if model is not None:
-            # Calculate final RMSE
-            final_train_rmse = np.sqrt(train_losses[-1])
-            final_val_rmse = np.sqrt(val_losses[-1])
-            final_test_rmse = np.sqrt(test_losses[-1])
-            
-            print("\n✅ Training completed successfully!")
-            print(f"Final Train Loss: {train_losses[-1]:.6f} (RMSE: {final_train_rmse:.6f})")
-            print(f"Final Val Loss: {val_losses[-1]:.6f} (RMSE: {final_val_rmse:.6f})")
-            print(f"Final Test Loss: {test_losses[-1]:.6f} (RMSE: {final_test_rmse:.6f})")
-            print(f"Model saved to: models/lstm_model.pth")
-            print(f"Training curves saved to: models/training_curves.png")
-            
-            # Show training summary
-            print(f"\n📊 Training Summary:")
-            print(f"  - Model parameters: {sum(p.numel() for p in model.parameters()):,}")
-            print(f"  - Input features: 29 (your specified features)")
-            print(f"  - Target: Total_Gold_Difference")
-            print(f"  - Sequence length: 20")
-            print(f"  - Batch size: 32")
-            print(f"  - Epochs: 50")
-            print(f"  - Device: {'CUDA' if torch.cuda.is_available() else 'CPU'}")
-            print(f"  - Final RMSE: {final_test_rmse:.6f} (in gold units)")
-            
+        if feature_cols is None or len(feature_cols) == 0:
+            print("❌ Failed to select features!")
+            return
+        
+        # Get scaler from train_loader dataset for saving in checkpoint
+        train_dataset = train_loader.dataset
+        feature_scaler = train_dataset.scaler if hasattr(train_dataset, 'scaler') else None
+        
+        # Train model
+        print("\nStarting training...")
+        model, train_losses, val_losses, test_losses = train_lstm(
+            train_loader=train_loader,
+            val_loader=val_loader,
+            test_loader=test_loader,
+            input_size=input_size,
+            num_epochs=num_epochs,
+            feature_list=feature_cols,
+            patience=patience,
+            batch_size=batch_size,
+            sequence_length=sequence_length,
+            learning_rate=learning_rate,
+            hidden_size=hidden_size,
+            num_layers=num_layers,
+            dropout=dropout,
+            model_save_dir=model_save_dir,
+            checkpoint_name=checkpoint_name,
+            best_checkpoint_name=best_checkpoint_name,
+            curve_save_path=curve_save_path,
+            feature_scaler=feature_scaler  # Pass scaler to save in checkpoint
+        )
+        
+        # Calculate final RMSE
+        final_train_rmse = np.sqrt(train_losses[-1])
+        final_val_rmse = np.sqrt(val_losses[-1])
+        final_test_rmse = np.sqrt(test_losses[-1])
+        
+        print("\n✅ Training completed successfully!")
+        print(f"Final Train Loss: {train_losses[-1]:.6f} (RMSE: {final_train_rmse:.6f})")
+        print(f"Final Val Loss: {val_losses[-1]:.6f} (RMSE: {final_val_rmse:.6f})")
+        print(f"Final Test Loss: {test_losses[-1]:.6f} (RMSE: {final_test_rmse:.6f})")
+        print(f"Model saved to: models/lstm_model.pth")
+        print(f"Training curves saved to: models/training_curves.png")
+        
+        # Show training summary
+        print(f"\n📊 Training Summary:")
+        print(f"  - Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+        print(f"  - Input features: {input_size}")
+        print(f"  - Target: Total_Gold_Difference")
+        print(f"  - Sequence length: {sequence_length}")
+        print(f"  - Batch size: {batch_size}")
+        print(f"  - Hidden size: {hidden_size}")
+        print(f"  - Num layers: {num_layers}")
+        print(f"  - Dropout: {dropout}")
+        print(f"  - Learning rate: {learning_rate}")
+        print(f"  - Epochs: {num_epochs}")
+        print(f"  - Patience: {patience}")
+        print(f"  - Device: {'CUDA' if torch.cuda.is_available() else 'CPU'}")
+        print(f"  - Final RMSE: {final_test_rmse:.6f} (in gold units)")
+        if model_save_dir:
+            print(f"  - Model saved to: {model_save_dir}/")
         else:
-            print("❌ Training failed!")
-            
+            print(f"  - Model saved to: models/")
+        
+    except FileNotFoundError as e:
+        print(f"❌ Error: {e}")
+        print("Please make sure you have:")
+        print("1. Run data_featuring_score.py to create featured_data_with_scores.parquet")
+        print("2. Run dataloader.py to create data splits")
     except Exception as e:
         print(f"❌ Error during training: {e}")
-        print("\nTroubleshooting:")
-        print("1. Make sure you have run data_featuring_score.py")
-        print("2. Make sure you have run dataloader.py to create splits")
-        print("3. Check that data/splits/ contains train.parquet, val.parquet, test.parquet")
+        import traceback
+        traceback.print_exc()
 
-# Example usage
 if __name__ == "__main__":
-    # Run training directly
-    main()
+    import argparse
     
-    print("\n" + "=" * 60)
-    print("📚 Available training options for future use:")
-    print("1. train_with_specified_features()  # Your exact 29 features")
-    print("2. train_with_selected_features('all')  # All available features")
-    print("3. train_with_selected_features('spatial_only')  # Only spatial features")
-    print("4. train_with_selected_features('scores_only')  # Only score features")
-    print("\n📖 To see available features:")
-    print("features = get_available_features()")
-    print("\n💾 To load a saved model:")
-    print("model, checkpoint = load_lstm_model('models/lstm_model.pth')")
+    parser = argparse.ArgumentParser(
+        description='Train LSTM model for League of Legends Gold Difference Prediction',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Train with CSV feature list
+  python lstm_model.py --feature_list data/Feature_Selection_RFE/best_features_rfe.csv
+  
+  # Train with all features, custom epochs and patience
+  python lstm_model.py --feature_list None --num_epochs 100 --patience 10
+  
+  # Train with custom model architecture and save location
+  python lstm_model.py --feature_list specified --hidden_size 256 --num_layers 3 \\
+                       --model_save_dir models/custom --checkpoint_name my_model.pth
+        """
+    )
+    
+    # Feature selection
+    parser.add_argument(
+        '--feature_list', type=str, default=None,
+        help='Feature list: CSV path, "specified", "None" for auto-detect, or comma-separated list'
+    )
+    
+    # Training parameters
+    parser.add_argument('--num_epochs', type=int, default=50,
+                       help='Number of training epochs (default: 50)')
+    parser.add_argument('--patience', type=int, default=5,
+                       help='Early stopping patience - epochs without improvement (default: 5)')
+    parser.add_argument('--batch_size', type=int, default=32,
+                       help='Batch size (default: 32)')
+    parser.add_argument('--sequence_length', type=int, default=15,
+                       help='Sequence length for LSTM (default: 15)')
+    parser.add_argument('--learning_rate', type=float, default=0.001,
+                       help='Learning rate (default: 0.001)')
+    
+    # Model architecture
+    parser.add_argument('--hidden_size', type=int, default=128,
+                       help='LSTM hidden size (default: 128)')
+    parser.add_argument('--num_layers', type=int, default=2,
+                       help='Number of LSTM layers (default: 2)')
+    parser.add_argument('--dropout', type=float, default=0.4,
+                       help='Dropout rate (default: 0.4)')
+    
+    # Save paths
+    parser.add_argument('--model_save_dir', type=str, default=None,
+                       help='Directory to save models (default: models/)')
+    parser.add_argument('--checkpoint_name', type=str, default='lstm_model.pth',
+                       help='Final model checkpoint name (default: lstm_model.pth)')
+    parser.add_argument('--best_checkpoint_name', type=str, default='lstm_model_best.pth',
+                       help='Best model checkpoint name (default: lstm_model_best.pth)')
+    parser.add_argument('--curve_save_path', type=str, default=None,
+                       help='Path to save training curves plot (default: models/training_curves.png)')
+    
+    args = parser.parse_args()
+    
+    # Parse feature_list
+    feature_list = args.feature_list
+    if feature_list is not None:
+        if feature_list.lower() == 'none':
+            feature_list = None
+        elif feature_list.lower() == 'specified':
+            feature_list = 'specified'
+        elif ',' in feature_list and not feature_list.endswith('.csv'):
+            # Comma-separated feature list
+            feature_list = [f.strip() for f in feature_list.split(',')]
+        # Otherwise, treat as CSV path or let main handle it
+    
+    # Run training
+    main(
+        feature_list=feature_list,
+        num_epochs=args.num_epochs,
+        patience=args.patience,
+        batch_size=args.batch_size,
+        sequence_length=args.sequence_length,
+        learning_rate=args.learning_rate,
+        hidden_size=args.hidden_size,
+        num_layers=args.num_layers,
+        dropout=args.dropout,
+        model_save_dir=args.model_save_dir,
+        checkpoint_name=args.checkpoint_name,
+        best_checkpoint_name=args.best_checkpoint_name,
+        curve_save_path=args.curve_save_path
+    )

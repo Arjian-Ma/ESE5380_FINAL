@@ -6,7 +6,11 @@ Build a per-frame LoL timeline dataset with X (inputs) and Y (targets).
 - Produces a flat DataFrame with:
   timestamp, match_id, frame_idx, puuid, team,
   X_* feature columns (ChampionStats, DamageStats, gold, CS, pos, event counts),
-  Y_* target columns (current_gold, total_gold, total_xp, total_kills).
+  Y_* target columns (current_gold, total_gold, total_xp, total_kills, won).
+  
+- Y_won: Binary label (0 or 1) indicating if the participant's team won the match.
+  Extracted from GAME_END event: winningTeam 100 = Blue wins, 200 = Red wins.
+  Participants 1-5 are Blue team, 6-10 are Red team.
 
 Usage:
     python build_xy_dataframe.py --timeline_dir timeline_data --out xy_rows.parquet
@@ -156,6 +160,17 @@ def rows_from_timeline(tl: Dict[str, Any], match_id: str,
     frames = _safe_get(info, "frames", []) or []
     pid_to_puuid = _map_participant_id_to_puuid(tl)
 
+    # Extract winning team from GAME_END event
+    winning_team_id = None
+    for fr in frames:
+        events = _safe_get(fr, "events", []) or []
+        for ev in events:
+            if _safe_get(ev, "type", "") == "GAME_END":
+                winning_team_id = int(_safe_get(ev, "winningTeam", 0) or 0)
+                break
+        if winning_team_id is not None:
+            break
+
     # cumulative kills per participant (to build Y_total_kills)
     cum_kills = defaultdict(int)
 
@@ -195,6 +210,16 @@ def rows_from_timeline(tl: Dict[str, Any], match_id: str,
 
             puuid = pid_to_puuid.get(pid, "")
             team = _participant_id_to_team(pid)
+
+            # Calculate winning label: 1 if this participant's team won, 0 otherwise
+            # winningTeam: 100 = Blue wins, 200 = Red wins
+            # team: 1 = Blue (participants 1-5), -1 = Red (participants 6-10)
+            y_won = 0
+            if winning_team_id is not None:
+                if winning_team_id == 100:  # Blue wins
+                    y_won = 1 if team == 1 else 0  # Blue team members get 1
+                elif winning_team_id == 200:  # Red wins
+                    y_won = 1 if team == -1 else 0  # Red team members get 1
 
             # ChampionStats (dict) and DamageStats (dict) flatten
             champ_stats = _safe_get(pf, "championStats", {}) or _safe_get(pf, "champIsoStats", {}) or {}
@@ -242,6 +267,7 @@ def rows_from_timeline(tl: Dict[str, Any], match_id: str,
                 "Y_total_gold": _safe_get(pf, "totalGold", np.nan),
                 "Y_total_xp": _safe_get(pf, "xp", np.nan),
                 "Y_total_kills": int(cum_kills.get(pid, 0)),
+                "Y_won": y_won,  # Binary label: 1 if participant's team won, 0 otherwise
             }
 
             # Optional: include a per-frame computed f value shared for all rows in this frame
@@ -288,7 +314,7 @@ def build_xy_dataframe(timeline_dir: str, compute_f: bool = False) -> pd.DataFra
 
     print(f"Extracted {len(all_rows)} rows from timeline files")
     print("Building DataFrame...")
-    
+
     df = pd.DataFrame(all_rows)
 
     # Ensure core columns exist even if some timelines lacked data
@@ -296,7 +322,7 @@ def build_xy_dataframe(timeline_dir: str, compute_f: bool = False) -> pd.DataFra
         "timestamp", "match_id", "frame_idx", "puuid", "team",
         "X_team", "X_current_gold", "X_minions_killed", "X_jungle_minions_killed",
         "X_time_enemy_spent_controlled", "X_pos_x", "X_pos_y",
-        "Y_current_gold", "Y_total_gold", "Y_total_xp", "Y_total_kills",
+        "Y_current_gold", "Y_total_gold", "Y_total_xp", "Y_total_kills", "Y_won",
     ]
     for c in core_cols:
         if c not in df.columns:

@@ -245,7 +245,7 @@ def add_player_scores(input_csv_path, output_csv_path=None):
     if input_csv_path.lower().endswith('.parquet'):
         df = pd.read_parquet(input_csv_path)
     else:
-        df = pd.read_csv(input_csv_path)
+    df = pd.read_csv(input_csv_path)
     
     print(f"Original shape: {df.shape}")
     
@@ -280,8 +280,14 @@ def add_player_scores(input_csv_path, output_csv_path=None):
                 player_stat_cols_to_drop.append(col)
     
     # Calculate spatial dynamic features BEFORE dropping position columns
-    print("\\n=== Calculating Spatial Features ===")
-    df = calculate_spatial_features(df)
+    # Check if spatial features already exist (from data_featuring.py)
+    spatial_features = ['CentroidDist', 'MinInterTeamDist', 'EngagedDiff', 'FrontlineOverlap', 'RadialVelocityDiff']
+    if not all(col in df.columns for col in spatial_features):
+        print("\n=== Calculating Spatial Features ===")
+        df = calculate_spatial_features(df)
+    else:
+        print("\n=== Spatial Features Already Exist ===")
+        print("Spatial features were already calculated in data_featuring.py, skipping recalculation.")
     
     print(f"Dropping {len(player_stat_cols_to_drop)} individual player stat columns...")
     df = df.drop(columns=player_stat_cols_to_drop)
@@ -371,7 +377,7 @@ def add_player_scores(input_csv_path, output_csv_path=None):
         if output_csv_path.lower().endswith('.parquet'):
             df.to_parquet(output_csv_path, index=False)
         else:
-            df.to_csv(output_csv_path, index=False)
+        df.to_csv(output_csv_path, index=False)
         print(f"✅ Successfully saved {len(df)} rows to {output_csv_path}")
     
     return df
