@@ -70,25 +70,30 @@ print(f"✓ Model type: {args.model_type}")
 
 # Get feature list for LSTM
 if args.model_type == 'lstm':
-    if args.feature_list is None:
-        if 'feature_list' in checkpoint:
-            feature_cols = checkpoint['feature_list']
-            print(f"✓ Using feature list from checkpoint ({len(feature_cols)} features)")
-        else:
-            feature_cols = get_specified_features()
-            print(f"✓ Using specified features from LSTM model ({len(feature_cols)} features)")
+    # Priority: Always use checkpoint feature_list if available (to match scaler)
+    if 'feature_list' in checkpoint:
+        feature_cols = checkpoint['feature_list']
+        print(f"✓ Using feature list from checkpoint ({len(feature_cols)} features)")
+        if args.feature_list is not None and args.feature_list != 'specified':
+            print(f"  ⚠ Note: Overriding with checkpoint features to match scaler (expected {len(feature_cols)} features)")
+    elif args.feature_list is None:
+        # Fallback: use get_specified_features() if no checkpoint feature list
+        feature_cols = get_specified_features()
+        print(f"✓ Using specified features from LSTM model ({len(feature_cols)} features)")
     elif args.feature_list == 'specified':
         feature_cols = get_specified_features()
         print(f"✓ Using specified features ({len(feature_cols)} features)")
     elif args.feature_list.endswith('.csv'):
         feature_df = pd.read_csv(args.feature_list)
         if 'feature' in feature_df.columns:
-            feature_cols = feature_df['feature'].tolist()
+            feature_col = 'feature'
         elif 'Feature' in feature_df.columns:
-            feature_cols = feature_df['Feature'].tolist()
+            feature_col = 'Feature'
         else:
-            feature_cols = feature_df.iloc[:, 0].tolist()
-        print(f"✓ Loaded {len(feature_cols)} features from {args.feature_list}")
+            feature_col = feature_df.columns[0]
+        feature_cols = feature_df[feature_col].dropna().tolist()
+        print(f"✓ Loaded {len(feature_cols)} features from CSV: {args.feature_list}")
+        print(f"  Features in order: {feature_cols[:5]}..." if len(feature_cols) > 5 else f"  Features: {feature_cols}")
     else:
         feature_cols = [f.strip() for f in args.feature_list.split(',')]
         print(f"✓ Using provided feature list ({len(feature_cols)} features)")
