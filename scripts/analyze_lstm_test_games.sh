@@ -10,14 +10,14 @@ PROJECT_ROOT="$( cd "$SCRIPT_DIR/.." && pwd )"
 
 # Change to project root
 cd "$PROJECT_ROOT"
-
+"hahhah"
 echo "=========================================="
 echo "LSTM Model Test Games Analysis"
 echo "=========================================="
 echo ""
 
 # Configuration
-MODEL_PATH="${MODEL_PATH:-models/lstm/lstm_model_best.pth}"
+MODEL_PATH="${MODEL_PATH:-models/lstm/lstm_model.pth}"
 DATA_PATH="${DATA_PATH:-data/splits/test.parquet}"  # Use test split directly (from data/splits/)
 MODEL_TYPE="${MODEL_TYPE:-lstm}"
 FEATURE_LIST="${FEATURE_LIST:-specified}"  # Use None to auto-detect from checkpoint, or 'specified' or CSV path
