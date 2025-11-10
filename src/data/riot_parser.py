@@ -102,7 +102,7 @@ class RiotTimelineParser:
         self.api_key = api_key
         self.routing = routing
         self.matches_per_player = matches_per_player
-        self.output_dir = output_dir
+        self.output_dir = os.path.abspath(output_dir)
         self.delay_between_requests = delay_between_requests
         
         # Initialize rate limiter
@@ -112,7 +112,7 @@ class RiotTimelineParser:
         self.headers = {"X-Riot-Token": api_key}
         
         # Create output directory if it doesn't exist
-        os.makedirs(output_dir, exist_ok=True)
+        os.makedirs(self.output_dir, exist_ok=True)
         
         # Statistics tracking
         self.stats = {
@@ -156,6 +156,14 @@ class RiotTimelineParser:
             match_id: Match ID to mark as processed
         """
         self.processed_match_ids.add(match_id)
+
+    def _match_file_exists(self, match_id: str) -> bool:
+        """
+        Check whether a timeline file is already present on disk for the match ID.
+        """
+        filename = f"{match_id}_timeline.json"
+        filepath = os.path.join(self.output_dir, filename)
+        return os.path.exists(filepath)
     
     def get_unique_matches(self, match_ids: List[str]) -> List[str]:
         """
@@ -169,11 +177,14 @@ class RiotTimelineParser:
         """
         unique_matches = []
         for match_id in match_ids:
-            if not self.is_match_processed(match_id):
-                unique_matches.append(match_id)
-            else:
+            if self.is_match_processed(match_id) or self._match_file_exists(match_id):
+                if not self.is_match_processed(match_id):
+                    # Ensure in-memory cache stays in sync with disk contents
+                    self.processed_match_ids.add(match_id)
                 self.stats['matches_skipped_duplicates'] += 1
-                logger.debug(f"Skipping duplicate match: {match_id}")
+                logger.debug(f"Skipping duplicate match (already scraped): {match_id}")
+                continue
+            unique_matches.append(match_id)
         
         return unique_matches
     
@@ -195,9 +206,10 @@ class RiotTimelineParser:
             return
         
         for filename in os.listdir(self.output_dir):
-            if filename.endswith('_timeline.json'):
-                match_id = filename.replace('_timeline.json', '')
-                self.processed_match_ids.add(match_id)
+            if not filename.endswith('_timeline.json'):
+                continue
+            match_id = filename.replace('_timeline.json', '')
+            self.processed_match_ids.add(match_id)
     
     def get_puuid_by_riot_id(self, game_name: str, tag_line: str) -> Optional[str]:
         """
@@ -583,9 +595,9 @@ def main():
     
     # Initialize parser
     parser = RiotTimelineParser(
-        api_key="RGAPI-d98465b1-c804-471c-9fa3-c2e52b8d78aa",
+        api_key="RGAPI-26f0b901-e489-4678-a622-54c8e557f78a",
         routing="americas",
-        matches_per_player=30,  # Start with fewer matches for testing
+        matches_per_player=100,  # Start with fewer matches for testing
         output_dir="timeline_data"
         # Rate limiting is now handled automatically by the RateLimiter class
     )
