@@ -20,7 +20,7 @@ echo ""
 MODEL_PATH="${MODEL_PATH:-models/lstm/lstm_model_best.pth}"
 DATA_PATH="${DATA_PATH:-data/splits/test.parquet}"  # Use test split directly (from data/splits/)
 MODEL_TYPE="${MODEL_TYPE:-lstm}"
-FEATURE_LIST="${FEATURE_LIST:-None}"  # Use None to auto-detect from checkpoint, or 'specified' or CSV path
+FEATURE_LIST="${FEATURE_LIST:-specified}"  # Use None to auto-detect from checkpoint, or 'specified' or CSV path
 TARGET_COL="${TARGET_COL:-Total_Gold_Difference}"
 SEQUENCE_LENGTH="${SEQUENCE_LENGTH:-15}"
 OUTPUT_PATH="${OUTPUT_PATH:-results/Model_LSTM/lstm_model_test_rmse_distribution.png}"
