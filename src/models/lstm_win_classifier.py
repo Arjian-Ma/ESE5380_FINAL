@@ -125,7 +125,14 @@ class WinRateSequenceDataset(Dataset):
         self.scaler = scaler
         self.fit_scaler = fit_scaler
 
-        self.sequences, self.lengths, self.labels, self.match_ids = self._prepare_sequences(data)
+        (
+            self.sequences,
+            self.lengths,
+            self.labels,
+            self.match_ids,
+            self.end_timestamps,
+            self.end_frame_idxs,
+        ) = self._prepare_sequences(data)
 
         if self.fit_scaler or self.scaler is not None:
             self._fit_scaler_if_needed()
@@ -136,6 +143,8 @@ class WinRateSequenceDataset(Dataset):
         lengths = []
         labels = []
         match_ids = []
+        end_timestamps = []
+        end_frame_idxs = []
 
         required_cols = set(self.feature_cols + [self.target_col, "frame_idx"])
         missing = required_cols.difference(set(data.columns))
@@ -169,12 +178,14 @@ class WinRateSequenceDataset(Dataset):
                     continue
 
                 feature_values = seq_df[self.feature_cols].values.astype(np.float32)
+                end_timestamps.append(int(seq_df["timestamp"].iloc[-1]))
+                end_frame_idxs.append(int(seq_df["frame_idx"].iloc[-1]))
                 sequences.append(feature_values)
                 lengths.append(seq_len)
                 labels.append(label)
                 match_ids.append(match_id)
 
-        return sequences, lengths, labels, match_ids
+        return sequences, lengths, labels, match_ids, end_timestamps, end_frame_idxs
 
     def _fit_scaler_if_needed(self):
         from sklearn.preprocessing import StandardScaler

@@ -217,15 +217,10 @@ def predict_game(match_id, game_data):
             if total_frames < args.sequence_length + lstm_forecast_horizon:
                 return None
             
-            # Use 70% of frames as history, predict remaining 30%
-            forecast_horizon = max(lstm_forecast_horizon, int(total_frames * 0.3))
+            forecast_horizon = lstm_forecast_horizon
             cutoff_frame = total_frames - forecast_horizon
             
             if cutoff_frame < args.sequence_length:
-                cutoff_frame = args.sequence_length
-                forecast_horizon = total_frames - cutoff_frame
-            
-            if forecast_horizon <= 0:
                 return None
             
             input_data = game_data.iloc[:cutoff_frame].copy()

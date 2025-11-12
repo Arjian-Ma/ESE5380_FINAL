@@ -4,11 +4,11 @@
 # Usage: ./scripts/train_temporal_transformer.sh [options]
 
 # Default parameters
-FEATURE_LIST="${FEATURE_LIST:-data/Feature_Selection_RFE/best_features_rfe.csv}"
-NUM_EPOCHS="${NUM_EPOCHS:-20}"
-PATIENCE="${PATIENCE:-5}"
+FEATURE_LIST="${FEATURE_LIST:-specified}"
+NUM_EPOCHS="${NUM_EPOCHS:-30}"
+PATIENCE="${PATIENCE:-10}"
 BATCH_SIZE="${BATCH_SIZE:-32}"
-SEQUENCE_LENGTH="${SEQUENCE_LENGTH:-15}"
+SEQUENCE_LENGTH="${SEQUENCE_LENGTH:-10}"
 LEARNING_RATE="${LEARNING_RATE:-0.0001}"
 D_MODEL="${D_MODEL:-256}"
 NHEAD="${NHEAD:-8}"

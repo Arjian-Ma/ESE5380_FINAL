@@ -14,6 +14,7 @@ import os
 sys.path.append('src')
 
 from models.lstm_model import LSTM, get_specified_features
+from models.temporal_transformer import TemporalTransformer
 
 print("="*60)
 print("ANALYZING ALL TEST GAMES")
@@ -24,8 +25,8 @@ parser = argparse.ArgumentParser(description='Analyze test games with different 
 parser.add_argument('--model_path', type=str, default='models/lstm_model.pth',
                     help='Path to model checkpoint (default: models/lstm_model.pth)')
 parser.add_argument('--model_type', type=str, default='auto',
-                    choices=['auto', 'lstm', 'autoregressive'],
-                    help='Model type: auto (detect from checkpoint), lstm, or autoregressive')
+                    choices=['auto', 'lstm', 'autoregressive', 'temporal_transformer'],
+                    help='Model type: auto (detect), lstm, temporal_transformer, or autoregressive')
 parser.add_argument('--data_path', type=str, default='data/processed/featured_data_with_scores.parquet',
                     help='Path to featured data (default: data/processed/featured_data_with_scores.parquet)')
 parser.add_argument('--feature_list', type=str, default=None,
@@ -61,14 +62,10 @@ print(f"✓ Checkpoint loaded")
 
 # Detect model type if auto
 if args.model_type == 'auto':
-    # Check for LSTM model first (has input_size)
-    if 'input_size' in checkpoint:
-        # Check if it's autoregressive LSTM
-        if checkpoint.get('forecast_horizon', 1) > 1 or checkpoint.get('output_size', 1) > 1:
-            args.model_type = 'lstm'  # Still use 'lstm' type, but will detect autoregressive in prediction
-        else:
-            args.model_type = 'lstm'
-    # Check for hierarchical autoregressive model (has scaler_dict)
+    if 'd_model' in checkpoint and 'nhead' in checkpoint:
+        args.model_type = 'temporal_transformer'
+    elif 'input_size' in checkpoint:
+        args.model_type = 'lstm'
     elif 'scaler_dict' in checkpoint:
         args.model_type = 'autoregressive'
     else:
@@ -144,6 +141,10 @@ else:
     print(f"✓ Created test split: {len(test_matches)} games")
 
 # Initialize model based on type
+feature_scaler = None
+lstm_forecast_horizon = None
+transformer_forecast_horizon = None
+
 if args.model_type == 'lstm':
     # Load LSTM model
     input_size = checkpoint['input_size']
@@ -174,7 +175,6 @@ if args.model_type == 'lstm':
     model.eval()
     
     # Load feature scaler if available
-    feature_scaler = None
     if 'feature_scaler' in checkpoint:
         import pickle
         import io
@@ -187,6 +187,44 @@ if args.model_type == 'lstm':
     
     print(f"✓ LSTM model loaded: input_size={input_size}, hidden_size={hidden_size}, layers={num_layers}, output_size={output_size}")
     
+elif args.model_type == 'temporal_transformer':
+    input_size = checkpoint['input_size']
+    transformer_forecast_horizon = checkpoint.get('forecast_horizon', 1)
+    d_model = checkpoint.get('d_model', 256)
+    nhead = checkpoint.get('nhead', 8)
+    num_layers = checkpoint.get('num_layers', 4)
+    dim_feedforward = checkpoint.get('dim_feedforward', 512)
+    dropout = checkpoint.get('dropout', 0.1)
+
+    model = TemporalTransformer(
+        input_size=input_size,
+        forecast_horizon=transformer_forecast_horizon,
+        d_model=d_model,
+        nhead=nhead,
+        num_layers=num_layers,
+        dim_feedforward=dim_feedforward,
+        dropout=dropout
+    )
+    model.load_state_dict(checkpoint['model_state_dict'])
+    model.eval()
+
+    if 'feature_scaler' in checkpoint:
+        import io
+        import pickle
+
+        scaler_buffer = io.BytesIO(checkpoint['feature_scaler'])
+        feature_scaler = pickle.load(scaler_buffer)
+        print(f"✓ Feature scaler loaded from checkpoint")
+    else:
+        print(f"⚠ Warning: No feature scaler found in checkpoint. Features will not be scaled!")
+        print(f"   This may cause incorrect predictions if model was trained with scaled features.")
+
+    print(
+        f"✓ Temporal Transformer loaded: input_size={input_size}, "
+        f"d_model={d_model}, layers={num_layers}, heads={nhead}, "
+        f"forecast_horizon={transformer_forecast_horizon}"
+    )
+
 elif args.model_type == 'autoregressive':
     # Load autoregressive model
     import importlib.util
@@ -262,15 +300,11 @@ for match_idx, match_id in enumerate(test_matches):
                     skipped += 1
                     continue
                 
-                # Use 70% of frames as history, predict remaining 30%
-                forecast_horizon_actual = max(lstm_forecast_horizon, int(total_frames * 0.3))
+                # Evaluate exactly the trained forecast horizon
+                forecast_horizon_actual = lstm_forecast_horizon
                 cutoff_frame = total_frames - forecast_horizon_actual
-                
+
                 if cutoff_frame < args.sequence_length:
-                    cutoff_frame = args.sequence_length
-                    forecast_horizon_actual = total_frames - cutoff_frame
-                
-                if forecast_horizon_actual <= 0:
                     skipped += 1
                     continue
                 
@@ -384,6 +418,72 @@ for match_idx, match_id in enumerate(test_matches):
                 all_rmses.append(rmse)
                 all_maes.append(mae)
             
+        elif args.model_type == 'temporal_transformer':
+            if transformer_forecast_horizon is None:
+                transformer_forecast_horizon = checkpoint.get('forecast_horizon', 1)
+
+            if total_frames < args.sequence_length + transformer_forecast_horizon:
+                skipped += 1
+                continue
+
+            forecast_horizon_actual = transformer_forecast_horizon
+            cutoff_frame = total_frames - forecast_horizon_actual
+
+            if cutoff_frame < args.sequence_length:
+                skipped += 1
+                continue
+
+            target_data = game_data.iloc[cutoff_frame:].copy()
+
+            start_idx = max(0, cutoff_frame - args.sequence_length)
+            sequence_data = game_data.iloc[start_idx:cutoff_frame].copy()
+
+            X_features = sequence_data[feature_cols].values
+            y_history = sequence_data[args.target_col].values.reshape(-1, 1)
+            feature_values = np.concatenate([X_features, y_history], axis=1)
+
+            if np.isnan(feature_values).any():
+                feature_values = np.nan_to_num(feature_values, nan=0.0)
+
+            if feature_scaler is not None:
+                original_shape = feature_values.shape
+                reshaped = feature_values.reshape(-1, feature_values.shape[-1])
+                scaled = feature_scaler.transform(reshaped)
+                feature_values = scaled.reshape(original_shape)
+
+            if len(feature_values) < args.sequence_length:
+                padding_needed = args.sequence_length - len(feature_values)
+                first_frame = feature_values[0:1].repeat(padding_needed, axis=0)
+                feature_values = np.vstack([first_frame, feature_values])
+            elif len(feature_values) > args.sequence_length:
+                feature_values = feature_values[-args.sequence_length:]
+
+            sequence_tensor = torch.FloatTensor(feature_values).unsqueeze(0)
+            length_tensor = torch.LongTensor([args.sequence_length])
+
+            with torch.no_grad():
+                predictions_raw = model(sequence_tensor, length_tensor)
+                predictions_array = predictions_raw.squeeze().cpu().numpy()
+
+            if len(predictions_array) > forecast_horizon_actual:
+                predictions_array = predictions_array[:forecast_horizon_actual]
+            elif len(predictions_array) < forecast_horizon_actual:
+                last_pred = predictions_array[-1] if len(predictions_array) > 0 else 0
+                predictions_array = np.pad(
+                    predictions_array,
+                    (0, forecast_horizon_actual - len(predictions_array)),
+                    constant_values=last_pred
+                )
+
+            actuals = target_data[args.target_col].values[:forecast_horizon_actual]
+
+            min_len = min(len(actuals), len(predictions_array))
+            rmse = np.sqrt(np.mean((actuals[:min_len] - predictions_array[:min_len]) ** 2))
+            mae = np.mean(np.abs(actuals[:min_len] - predictions_array[:min_len]))
+
+            all_rmses.append(rmse)
+            all_maes.append(mae)
+
         elif args.model_type == 'autoregressive':
             # Autoregressive: Use all frames except last forecast_horizon as input
             cutoff_frame = total_frames - forecast_horizon

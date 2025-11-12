@@ -242,15 +242,10 @@ for match_idx, match_id in enumerate(selected_matches):
                 print(f"  Skipping - too short (need at least {args.sequence_length + lstm_forecast_horizon} frames)")
                 continue
             
-            # Use 70% of frames as history, predict remaining 30%
-            forecast_horizon_actual = max(lstm_forecast_horizon, int(total_frames * 0.3))
+            forecast_horizon_actual = lstm_forecast_horizon
             cutoff_frame = total_frames - forecast_horizon_actual
             
             if cutoff_frame < args.sequence_length:
-                cutoff_frame = args.sequence_length
-                forecast_horizon_actual = total_frames - cutoff_frame
-            
-            if forecast_horizon_actual <= 0:
                 print(f"  Skipping - invalid forecast horizon")
                 continue
             
