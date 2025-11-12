@@ -1,1 +1,5 @@
-Data/timeline_data/
+/Data/raw/
+/Data/processed/
+/Data/timeline_data/
+/Data/**/*.parquet
+/Data/**/*.csv
