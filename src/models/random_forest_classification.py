@@ -20,7 +20,7 @@ from tqdm import tqdm
 from datetime import datetime
 
 # Configuration
-PREDICTION_FRAME_IDX = 10  # Predict at 15 minutes (frame_idx = 15)
+PREDICTION_FRAME_IDX = 25  # Predict at 15 minutes (frame_idx = 15)
 OUTPUT_DIR = "results/Model_RandomForest_Classification"
 
 # Create output directory
