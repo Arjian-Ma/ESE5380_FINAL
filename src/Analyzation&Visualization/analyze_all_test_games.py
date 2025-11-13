@@ -8,16 +8,30 @@ import numpy as np
 import torch
 import matplotlib.pyplot as plt
 import sys
-sys.path.append('src')
-
-# Import from NN_autoregressive module
 import importlib.util
-spec = importlib.util.spec_from_file_location("NN_auto", "src/models/NN_autoregressive.py")
-NN_module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(NN_module)
+from pathlib import Path
 
-AutoregressiveHierarchicalPredictor = NN_module.AutoregressiveHierarchicalPredictor
-FeatureGroups = NN_module.FeatureGroups
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT))
+
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import train_test_split
+
+# Import dynamic seq2seq model components via spec
+MODEL_PATH = ROOT / "src/models/Seq2Seq_MultiStep_LSTM/MultiStep_LSTM_DynamicWeight.py"
+spec = importlib.util.spec_from_file_location("dynamic_seq2seq", MODEL_PATH)
+dynamic_module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = dynamic_module
+spec.loader.exec_module(dynamic_module)
+
+HierarchicalSeq2Seq = dynamic_module.HierarchicalSeq2Seq
+DynamicWeightDataset = dynamic_module.DynamicWeightDataset
+collate_fn = dynamic_module.collate_fn
+TEAM_X1_FEATURES = dynamic_module.TEAM_X1_FEATURES
+TEAM_X2_FEATURES = dynamic_module.TEAM_X2_FEATURES
+PLAYER_FEATURE_ORDER = dynamic_module.PLAYER_FEATURE_ORDER
+ENCODER_LENGTH = dynamic_module.ENCODER_LENGTH
+FORECAST_HORIZON = dynamic_module.FORECAST_HORIZON
 
 print("="*60)
 print("ANALYZING ALL TEST GAMES")
@@ -27,133 +41,100 @@ print("="*60)
 print("\nLoading data...")
 df = pd.read_parquet("Data/processed/featured_data.parquet")
 
-leakage_features = [
-    'Total_Minions_Killed_Difference',
-    'Total_Jungle_Minions_Killed_Difference',
-    'Total_Kill_Difference',
-    'Total_Assist_Difference',
-    'Elite_Monster_Killed_Difference',
-    'Buildings_Taken_Difference',
-    'Total_Xp_Difference_Last_Time_Frame',
-]
+unique_matches = df['match_id'].unique()
+train_ids, val_ids = train_test_split(
+    unique_matches,
+    test_size=0.2,
+    random_state=42,
+    shuffle=True,
+)
+val_set = set(val_ids)
 
-df_clean = df.drop(columns=[f for f in leakage_features if f in df.columns], errors='ignore')
+print(f"✓ Total validation games: {len(val_set)}")
 
-# Split data
-unique_matches = df_clean['match_id'].unique()
-np.random.seed(42)
-shuffled_matches = np.random.permutation(unique_matches)
+# Load model checkpoint
+checkpoint_path = "results/seq2seq_dynamic/seq2seq_dynamic_weight.pth"
+checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+config = checkpoint.get("config", {})
 
-n_train = int(len(unique_matches) * 0.7)
-n_val = int(len(unique_matches) * 0.15)
+feature_scaler = StandardScaler()
+feature_scaler.mean_ = np.array(checkpoint["scaler_mean"])
+feature_scaler.scale_ = np.array(checkpoint["scaler_scale"])
+feature_scaler.var_ = feature_scaler.scale_ ** 2
+feature_scaler.n_features_in_ = feature_scaler.mean_.shape[0]
+feature_scaler.n_samples_seen_ = 1
 
-test_matches = shuffled_matches[n_train + n_val:]
-test_df = df_clean[df_clean['match_id'].isin(test_matches)].copy()
+target_scaler = StandardScaler()
+target_scaler.mean_ = np.array(checkpoint["target_scaler_mean"])
+target_scaler.scale_ = np.array(checkpoint["target_scaler_scale"])
+target_scaler.var_ = target_scaler.scale_ ** 2
+target_scaler.n_features_in_ = target_scaler.mean_.shape[0]
+target_scaler.n_samples_seen_ = 1
 
-print(f"✓ Total test games: {len(test_matches)}")
+val_dataset = DynamicWeightDataset(
+    parquet_path="Data/processed/featured_data.parquet",
+    encoder_length=ENCODER_LENGTH,
+    horizon=FORECAST_HORIZON,
+    stride=1,
+    scaler=feature_scaler,
+    target_scaler=target_scaler,
+    fit_scaler=False,
+    fit_target_scaler=False,
+    match_filter=val_set,
+)
 
-# Load model
-checkpoint = torch.load('results/autoregressive_hierarchical_model.pth', weights_only=False)
-scaler_dict = checkpoint['scaler_dict']
-forecast_horizon = checkpoint['forecast_horizon']
+val_loader = torch.utils.data.DataLoader(
+    val_dataset,
+    batch_size=1,
+    shuffle=False,
+    collate_fn=collate_fn,
+)
 
-fg = FeatureGroups()
-model = AutoregressiveHierarchicalPredictor(fg, hidden_dim=32, lstm_layers=1, forecast_horizon=forecast_horizon)
-model.load_state_dict(checkpoint['model_state_dict'])
+model = HierarchicalSeq2Seq(
+    hidden_dim=config.get("hidden_dim", 128),
+    proj_dim=config.get("proj_dim", 128),
+    team_embed_dim=config.get("team_embed_dim", 32),
+    teacher_forcing_ratio=0.0,
+    condition_on_hidden=config.get("condition_on_hidden", True),
+    horizon=FORECAST_HORIZON,
+    recurrent_dropout=config.get("recurrent_dropout", 0.0),
+)
+model.load_state_dict(checkpoint["model_state_dict"])
 model.eval()
 
-target_mean = scaler_dict['target_mean']
-target_std = scaler_dict['target_std']
+target_sigma = target_scaler.scale_[0]
+target_mu = target_scaler.mean_[0]
 
-print(f"✓ Model loaded")
-print(f"\nProcessing all {len(test_matches)} test games...")
+print("✓ Model loaded")
+print(f"\nProcessing all {len(val_dataset)} validation games...")
 
-# Evaluate ALL test games
 all_rmses = []
 all_maes = []
-skipped = 0
 
-for match_idx, match_id in enumerate(test_matches):
-    if (match_idx + 1) % 50 == 0:
-        print(f"  Processed {match_idx + 1}/{len(test_matches)} games...")
-    
-    game_data = test_df[test_df['match_id'] == match_id].copy().sort_values('frame_idx').reset_index(drop=True)
-    
-    total_frames = len(game_data)
-    
-    if total_frames < 15:
-        skipped += 1
-        continue
-    
-    # Use all frames EXCEPT last forecast_horizon as input
-    cutoff_frame = total_frames - forecast_horizon
-    input_data = game_data.iloc[:cutoff_frame].copy()
-    target_data = game_data.iloc[cutoff_frame:].copy()
-    
-    # Extract features
-    x1_seq = input_data[fg.damage_features].values
-    x2_seq = input_data[fg.vision_features].values
-    y_history = input_data['Total_Gold_Difference'].values
-    
-    # Normalize
-    def normalize_feature(data, key):
-        mean = scaler_dict.get(f'{key}_mean', 0)
-        std = scaler_dict.get(f'{key}_std', 1)
-        return (data - mean) / std
-    
-    x1_norm = normalize_feature(x1_seq, 'x1')
-    x2_norm = normalize_feature(x2_seq, 'x2')
-    y_hist_norm = normalize_feature(y_history, 'y_history')
-    
-    # Extract player features
-    player_features = {}
-    for p_idx in range(1, 11):
-        player_features[f'p{p_idx}'] = {}
-        
-        for g_key, g_features in [
-            ('g1', fg.offensive_stats),
-            ('g2', fg.defensive_stats),
-            ('g3', fg.vamp_stats),
-            ('g4', fg.resource_stats),
-            ('g5', fg.mobility_stats)
-        ]:
-            cols = [f'Player{p_idx}_{stat}' for stat in g_features]
-            g_data = input_data[cols].values
-            g_norm = normalize_feature(g_data, f'p{p_idx}_{g_key}')
-            player_features[f'p{p_idx}'][g_key] = torch.FloatTensor(g_norm)
-    
-    # Create batch
-    batch_input = {
-        'x1': torch.FloatTensor(x1_norm).unsqueeze(0),
-        'x2': torch.FloatTensor(x2_norm).unsqueeze(0),
-        'y_history': torch.FloatTensor(y_hist_norm).unsqueeze(0),
-        'players': {},
-        'seq_lens': torch.LongTensor([len(input_data)])
-    }
-    
-    for p_key in player_features.keys():
-        batch_input['players'][p_key] = {
-            g_key: player_features[p_key][g_key].unsqueeze(0)
-            for g_key in ['g1', 'g2', 'g3', 'g4', 'g5']
-        }
-    
-    # Predict
-    with torch.no_grad():
-        predictions = model(batch_input)
-        predictions_denorm = predictions[0].numpy() * target_std + target_mean
-    
-    # Get real values
-    real_last = target_data['Total_Gold_Difference'].values
-    
-    # Calculate metrics
-    min_len = min(len(real_last), len(predictions_denorm))
-    rmse = np.sqrt(np.mean((real_last[:min_len] - predictions_denorm[:min_len]) ** 2))
-    mae = np.mean(np.abs(real_last[:min_len] - predictions_denorm[:min_len]))
-    
-    all_rmses.append(rmse)
-    all_maes.append(mae)
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model.to(device)
 
-print(f"\n✓ Processed {len(all_rmses)} games (skipped {skipped} too short)")
+with torch.no_grad():
+    for idx, batch in enumerate(val_loader):
+        x1 = batch.x1.to(device)
+        x2 = batch.x2.to(device)
+        players = batch.players.to(device)
+        decoder_input = batch.decoder_input.to(device)
+        target_raw = batch.target_raw.numpy().squeeze(0)
+
+        preds_scaled = model(x1, x2, players, decoder_input, teacher_forcing_ratio=0.0)
+        preds_raw = (preds_scaled.cpu().numpy().squeeze(0) * target_sigma) + target_mu
+
+        rmse = np.sqrt(np.mean((preds_raw - target_raw) ** 2))
+        mae = np.mean(np.abs(preds_raw - target_raw))
+
+        all_rmses.append(rmse)
+        all_maes.append(mae)
+
+        if (idx + 1) % 20 == 0:
+            print(f"  Processed {idx + 1}/{len(val_loader)} games...")
+
+print(f"\n✓ Processed {len(all_rmses)} games")
 
 # Convert to numpy arrays
 all_rmses = np.array(all_rmses)
@@ -196,7 +177,7 @@ fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
 # Histogram
 ax1 = axes[0]
-bins = np.arange(0, min(15000, all_rmses.max() + 500), 500)
+bins = np.arange(0, max(2000, all_rmses.max() + 100), 100)
 counts, edges, patches = ax1.hist(all_rmses, bins=bins, edgecolor='black', alpha=0.7, color='steelblue')
 
 # Color code by threshold
@@ -244,8 +225,9 @@ ax2.text(3000, 5, '3K', fontsize=10, color='red', fontweight='bold')
 plt.suptitle('Endgame Forecasting Model: Test Set Performance Analysis', 
              fontsize=15, fontweight='bold', y=1.00)
 plt.tight_layout()
-plt.savefig('results/test_rmse_distribution.png', dpi=300, bbox_inches='tight')
-print(f"✓ Distribution plot saved to: results/test_rmse_distribution.png")
+plot_path = 'results/seq2seq_dynamic/test_rmse_distribution.png'
+plt.savefig(plot_path, dpi=300, bbox_inches='tight')
+print(f"✓ Distribution plot saved to: {plot_path}")
 
 print(f"\n{'='*60}")
 print("ANALYSIS COMPLETE")
