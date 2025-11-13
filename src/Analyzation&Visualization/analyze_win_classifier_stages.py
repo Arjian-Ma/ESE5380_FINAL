@@ -27,6 +27,9 @@ from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
     precision_recall_curve,
+    precision_score,
+    recall_score,
+    f1_score,
     auc,
 )
 
@@ -371,6 +374,9 @@ def main():
         preds = (probs >= 0.5).astype(int)
         acc = accuracy_score(labels, preds)
         cm = confusion_matrix(labels, preds, labels=[0, 1])
+        prec_scalar = precision_score(labels, preds, zero_division=0)
+        recall_scalar = recall_score(labels, preds, zero_division=0)
+        f1_scalar = f1_score(labels, preds, zero_division=0)
 
         try:
             precision, recall, _ = precision_recall_curve(labels, probs)
@@ -408,7 +414,11 @@ def main():
             {
                 "label": f"{minutes} min (n={len(labels)})",
                 "minutes": minutes,
+                "samples": len(labels),
                 "accuracy": acc,
+                "precision_scalar": prec_scalar,
+                "recall_scalar": recall_scalar,
+                "f1_scalar": f1_scalar,
                 "confusion_matrix": cm,
                 "precision": precision,
                 "recall": recall,
@@ -428,6 +438,26 @@ def main():
         print("Confusion matrix:")
         print(cm)
         print(f"PR AUC: {pr_auc:.4f}")
+        print("")
+
+    if stage_metrics:
+        print("=" * 60)
+        print("STAGE SUMMARY (classification metrics)")
+        print("=" * 60)
+        header = f"{'Stage':<10}{'Samples':>10}{'Accuracy':>12}{'Precision':>12}{'Recall':>12}{'F1':>10}"
+        print(header)
+        print("-" * len(header))
+        for metrics in stage_metrics:
+            stage_label = f"{metrics['minutes']}m"
+            samples = metrics["samples"]
+            print(
+                f"{stage_label:<10}"
+                f"{samples:>10}"
+                f"{metrics['accuracy']:>12.4f}"
+                f"{metrics['precision_scalar']:>12.4f}"
+                f"{metrics['recall_scalar']:>12.4f}"
+                f"{metrics['f1_scalar']:>10.4f}"
+            )
         print("")
 
     plot_results(stage_metrics, output_path)
