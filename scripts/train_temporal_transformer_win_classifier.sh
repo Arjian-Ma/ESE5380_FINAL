@@ -12,19 +12,24 @@ PATIENCE="${PATIENCE:-10}"
 BATCH_SIZE="${BATCH_SIZE:-64}"
 LEARNING_RATE="${LEARNING_RATE:-0.0001}"
 WEIGHT_DECAY="${WEIGHT_DECAY:-0.0}"
-DROPOUT="${DROPOUT:-0.1}"
+DROPOUT="${DROPOUT:-0.4}"
 D_MODEL="${D_MODEL:-256}"
 NHEAD="${NHEAD:-8}"
 NUM_LAYERS="${NUM_LAYERS:-4}"
 DIM_FEEDFORWARD="${DIM_FEEDFORWARD:-512}"
 MAX_SEQUENCE_LENGTH="${MAX_SEQUENCE_LENGTH:-40}"
 MIN_SEQUENCE_LENGTH="${MIN_SEQUENCE_LENGTH:-5}"
-SEQUENCE_STRIDE="${SEQUENCE_STRIDE:-2}"
 MODEL_SAVE_DIR="${MODEL_SAVE_DIR:-models/win_transformer_classifier}"
 CHECKPOINT_NAME="${CHECKPOINT_NAME:-temporal_transformer_win_classifier.pth}"
 BEST_CHECKPOINT_NAME="${BEST_CHECKPOINT_NAME:-temporal_transformer_win_classifier_best.pth}"
 CURVE_SAVE_PATH="${CURVE_SAVE_PATH:-results/Model_Transformer/win_classifier_training_curves.png}"
-
+TRAIN_DATA_PATH="${TRAIN_DATA_PATH:-data/splits/reduced_train.parquet}"
+VAL_DATA_PATH="${VAL_DATA_PATH:-data/splits/reduced_val.parquet}"
+TEST_DATA_PATH="${TEST_DATA_PATH:-data/splits/reduced_test.parquet}"
+USE_PREFIX_DATA="${USE_PREFIX_DATA:-false}"
+MIN_CUTOFF_RATIO="${MIN_CUTOFF_RATIO:-0.5}"
+MAX_CUTOFF_RATIO="${MAX_CUTOFF_RATIO:-0.9}"
+NUM_PREFIX_SEQUENCES="${NUM_PREFIX_SEQUENCES:-3}"
 while [[ $# -gt 0 ]]; do
     case $1 in
         --feature_list)
@@ -53,8 +58,20 @@ while [[ $# -gt 0 ]]; do
             MAX_SEQUENCE_LENGTH="$2"; shift 2 ;;
         --min_sequence_length)
             MIN_SEQUENCE_LENGTH="$2"; shift 2 ;;
-        --sequence_stride)
-            SEQUENCE_STRIDE="$2"; shift 2 ;;
+        --use_prefix_data)
+            USE_PREFIX_DATA="true"; shift ;;
+        --min_cutoff_ratio)
+            MIN_CUTOFF_RATIO="$2"; shift 2 ;;
+        --max_cutoff_ratio)
+            MAX_CUTOFF_RATIO="$2"; shift 2 ;;
+        --num_prefix_sequences)
+            NUM_PREFIX_SEQUENCES="$2"; shift 2 ;;
+        --train_data_path)
+            TRAIN_DATA_PATH="$2"; shift 2 ;;
+        --val_data_path)
+            VAL_DATA_PATH="$2"; shift 2 ;;
+        --test_data_path)
+            TEST_DATA_PATH="$2"; shift 2 ;;
         --model_save_dir)
             MODEL_SAVE_DIR="$2"; shift 2 ;;
         --checkpoint_name)
@@ -81,7 +98,13 @@ Options:
   --dim_feedforward N           Feedforward dimension (default: $DIM_FEEDFORWARD)
   --max_sequence_length N       Maximum sequence length (default: $MAX_SEQUENCE_LENGTH)
   --min_sequence_length N       Minimum sequence length (default: $MIN_SEQUENCE_LENGTH)
-  --sequence_stride N           Sequence stride (default: $SEQUENCE_STRIDE)
+  --use_prefix_data             Use prefix data mode (multiple sequences per game with random cutoffs)
+  --min_cutoff_ratio FLOAT      Minimum cutoff ratio for random cutoff (default: 0.5, i.e., 50%% of game)
+  --max_cutoff_ratio FLOAT      Maximum cutoff ratio for random cutoff (default: 0.9, i.e., 90%% of game)
+  --num_prefix_sequences N      Number of sequences per game in prefix mode (default: 3)
+  --train_data_path PATH        Path to train parquet file (default: uses data/splits/train.parquet)
+  --val_data_path PATH          Path to val parquet file (default: uses data/splits/val.parquet)
+  --test_data_path PATH         Path to test parquet file (default: uses data/splits/test.parquet)
   --model_save_dir PATH         Directory to save checkpoints (default: $MODEL_SAVE_DIR)
   --checkpoint_name NAME        Final checkpoint filename (default: $CHECKPOINT_NAME)
   --best_checkpoint_name NAME   Best checkpoint filename (default: $BEST_CHECKPOINT_NAME)
@@ -141,7 +164,9 @@ CMD="$CMD --num_layers $NUM_LAYERS"
 CMD="$CMD --dim_feedforward $DIM_FEEDFORWARD"
 CMD="$CMD --max_sequence_length $MAX_SEQUENCE_LENGTH"
 CMD="$CMD --min_sequence_length $MIN_SEQUENCE_LENGTH"
-CMD="$CMD --sequence_stride $SEQUENCE_STRIDE"
+CMD="$CMD --min_cutoff_ratio $MIN_CUTOFF_RATIO"
+CMD="$CMD --max_cutoff_ratio $MAX_CUTOFF_RATIO"
+CMD="$CMD --num_prefix_sequences $NUM_PREFIX_SEQUENCES"
 CMD="$CMD --model_save_dir \"$MODEL_SAVE_DIR\""
 CMD="$CMD --checkpoint_name \"$CHECKPOINT_NAME\""
 CMD="$CMD --best_checkpoint_name \"$BEST_CHECKPOINT_NAME\""
@@ -149,6 +174,22 @@ CMD="$CMD --curve_save_path \"$CURVE_SAVE_PATH\""
 
 if [ -n "$FEATURE_LIST" ]; then
     CMD="$CMD --feature_list \"$FEATURE_LIST\""
+fi
+
+if [ "$USE_PREFIX_DATA" = "true" ]; then
+    CMD="$CMD --use_prefix_data"
+fi
+
+if [ -n "$TRAIN_DATA_PATH" ]; then
+    CMD="$CMD --train_data_path \"$TRAIN_DATA_PATH\""
+fi
+
+if [ -n "$VAL_DATA_PATH" ]; then
+    CMD="$CMD --val_data_path \"$VAL_DATA_PATH\""
+fi
+
+if [ -n "$TEST_DATA_PATH" ]; then
+    CMD="$CMD --test_data_path \"$TEST_DATA_PATH\""
 fi
 
 eval $CMD

@@ -377,7 +377,20 @@ def parse_args():
 
     parser.add_argument("--max_sequence_length", type=int, default=40)
     parser.add_argument("--min_sequence_length", type=int, default=5)
-    parser.add_argument("--sequence_stride", type=int, default=2)
+    parser.add_argument("--use_prefix_data", action="store_true",
+                        help="If set, create multiple sequences per game with random cutoffs (data augmentation). Otherwise, use one sequence per game with random cutoff.")
+    parser.add_argument("--min_cutoff_ratio", type=float, default=0.5,
+                        help="Minimum cutoff ratio for random cutoff (default: 0.5, i.e., 50%% of game length)")
+    parser.add_argument("--max_cutoff_ratio", type=float, default=0.9,
+                        help="Maximum cutoff ratio for random cutoff (default: 0.9, i.e., 90%% of game length)")
+    parser.add_argument("--num_prefix_sequences", type=int, default=3,
+                        help="Number of sequences to create per game in prefix mode (default: 3)")
+    parser.add_argument("--train_data_path", type=str, default=None,
+                        help="Path to train parquet file (if not specified, uses default data/splits/train.parquet)")
+    parser.add_argument("--val_data_path", type=str, default=None,
+                        help="Path to val parquet file (if not specified, uses default data/splits/val.parquet)")
+    parser.add_argument("--test_data_path", type=str, default=None,
+                        help="Path to test parquet file (if not specified, uses default data/splits/test.parquet)")
 
     parser.add_argument(
         "--model_save_dir", type=str, default="models/win_transformer_classifier"
@@ -418,6 +431,13 @@ def main():
 
     print("🚀 Training Temporal Transformer Win Probability Classifier")
     print("=" * 60)
+    
+    if args.use_prefix_data:
+        print(f"📊 Dataset mode: Prefix data ({args.num_prefix_sequences} sequences per game with random cutoffs)")
+        print(f"   Cutoff range: {args.min_cutoff_ratio:.1%} - {args.max_cutoff_ratio:.1%} of game length")
+    else:
+        print("📊 Dataset mode: Full game sequences (1 sequence per game with random cutoff)")
+        print(f"   Cutoff range: {args.min_cutoff_ratio:.1%} - {args.max_cutoff_ratio:.1%} of game length")
 
     (
         train_dataset,
@@ -429,7 +449,13 @@ def main():
         feature_list=args.feature_list,
         max_sequence_length=args.max_sequence_length,
         min_sequence_length=args.min_sequence_length,
-        sequence_stride=args.sequence_stride,
+        use_prefix_data=args.use_prefix_data,
+        train_data_path=args.train_data_path,
+        val_data_path=args.val_data_path,
+        test_data_path=args.test_data_path,
+        min_cutoff_ratio=args.min_cutoff_ratio,
+        max_cutoff_ratio=args.max_cutoff_ratio,
+        num_prefix_sequences=args.num_prefix_sequences,
     )
 
     train_loader, val_loader, test_loader = build_dataloaders(

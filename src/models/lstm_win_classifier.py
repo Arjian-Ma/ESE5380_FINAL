@@ -21,6 +21,7 @@ import pickle
 from typing import List, Optional, Tuple
 
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -104,6 +105,10 @@ def get_specified_features(csv_path: Optional[str] = None) -> List[str]:
 class WinRateSequenceDataset(Dataset):
     """
     Create variable-length sequences for win probability prediction.
+    
+    Two modes:
+    1. use_prefix_data=False: Use full game sequence (one sequence per game)
+    2. use_prefix_data=True: Create 3 sequences per game, ending at 50%, 75%, and 100% of game length
     """
 
     def __init__(
@@ -113,17 +118,23 @@ class WinRateSequenceDataset(Dataset):
         target_col: str = "Y_won",
         max_sequence_length: int = 30,
         min_sequence_length: int = 5,
-        sequence_stride: int = 1,
         scaler=None,
         fit_scaler: bool = True,
+        use_prefix_data: bool = False,
+        min_cutoff_ratio: float = 0.5,
+        max_cutoff_ratio: float = 0.9,
+        num_prefix_sequences: int = 3,
     ):
         self.feature_cols = feature_cols
         self.target_col = target_col
         self.max_sequence_length = max_sequence_length
         self.min_sequence_length = min_sequence_length
-        self.sequence_stride = max(sequence_stride, 1)
         self.scaler = scaler
         self.fit_scaler = fit_scaler
+        self.use_prefix_data = use_prefix_data
+        self.min_cutoff_ratio = min_cutoff_ratio
+        self.max_cutoff_ratio = max_cutoff_ratio
+        self.num_prefix_sequences = num_prefix_sequences
 
         (
             self.sequences,
@@ -167,11 +178,47 @@ class WinRateSequenceDataset(Dataset):
             label = int(match_df[self.target_col].iloc[0])
             num_frames = len(match_df)
 
-            # Generate sequences ending at different frames
-            end_indices = range(self.min_sequence_length, num_frames + 1, self.sequence_stride)
-            for end_idx in end_indices:
-                start_idx = max(0, end_idx - self.max_sequence_length)
-                seq_df = match_df.iloc[start_idx:end_idx]
+            if self.use_prefix_data:
+                # Mode 2: Create multiple sequences per game with random cutoffs (data augmentation)
+                # Generate random cutoff ratios for this game
+                np.random.seed(hash(match_id) % (2**32))  # Deterministic randomness per game
+                cutoff_ratios = np.random.uniform(
+                    self.min_cutoff_ratio, 
+                    self.max_cutoff_ratio, 
+                    size=self.num_prefix_sequences
+                )
+                cutoff_ratios = np.sort(cutoff_ratios)  # Sort for consistency
+                
+                for ratio in cutoff_ratios:
+                    end_idx = int(num_frames * ratio)
+                    if end_idx < self.min_sequence_length:
+                        continue
+                    
+                    # Use full sequence from start to end_idx (not limited by max_sequence_length)
+                    seq_df = match_df.iloc[:end_idx]
+                    seq_len = len(seq_df)
+
+                    if seq_len < self.min_sequence_length:
+                        continue
+
+                    feature_values = seq_df[self.feature_cols].values.astype(np.float32)
+                    end_timestamps.append(int(seq_df["timestamp"].iloc[-1]))
+                    end_frame_idxs.append(int(seq_df["frame_idx"].iloc[-1]))
+                    sequences.append(feature_values)
+                    lengths.append(seq_len)
+                    labels.append(label)
+                    match_ids.append(match_id)
+            else:
+                # Mode 1: Use one sequence per game with random cutoff
+                # Randomly cut the game to a ratio between min_cutoff_ratio and max_cutoff_ratio
+                np.random.seed(hash(match_id) % (2**32))  # Deterministic randomness per game
+                cutoff_ratio = np.random.uniform(self.min_cutoff_ratio, self.max_cutoff_ratio)
+                end_idx = int(num_frames * cutoff_ratio)
+                
+                if end_idx < self.min_sequence_length:
+                    continue
+                
+                seq_df = match_df.iloc[:end_idx]
                 seq_len = len(seq_df)
 
                 if seq_len < self.min_sequence_length:
@@ -285,11 +332,61 @@ def build_datasets(
     feature_list,
     max_sequence_length: int,
     min_sequence_length: int,
-    sequence_stride: int,
+    use_prefix_data: bool = False,
+    train_data_path: Optional[str] = None,
+    val_data_path: Optional[str] = None,
+    test_data_path: Optional[str] = None,
+    min_cutoff_ratio: float = 0.5,
+    max_cutoff_ratio: float = 0.9,
+    num_prefix_sequences: int = 3,
 ):
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    data_splits_path = os.path.join(project_root, "data", "splits")
-    train_data, val_data, test_data = load_data_splits(data_splits_path)
+    """
+    Build datasets for training.
+    
+    Args:
+        feature_list: List of features to use
+        max_sequence_length: Maximum sequence length
+        min_sequence_length: Minimum sequence length
+        use_prefix_data: Whether to use prefix data mode
+        train_data_path: Optional path to train parquet file (if None, uses default splits)
+        val_data_path: Optional path to val parquet file (if None, uses default splits)
+        test_data_path: Optional path to test parquet file (if None, uses default splits)
+    """
+    if train_data_path is not None or val_data_path is not None or test_data_path is not None:
+        # Load from specified paths
+        print("📂 Loading data from specified paths:")
+        train_data = pd.read_parquet(train_data_path) if train_data_path else None
+        if train_data_path:
+            print(f"  Train: {train_data_path} ({len(train_data):,} rows)")
+        val_data = pd.read_parquet(val_data_path) if val_data_path else None
+        if val_data_path:
+            print(f"  Val: {val_data_path} ({len(val_data):,} rows)")
+        test_data = pd.read_parquet(test_data_path) if test_data_path else None
+        if test_data_path:
+            print(f"  Test: {test_data_path} ({len(test_data):,} rows)")
+        
+        # If any path is None, fall back to default splits for that split
+        if train_data is None or val_data is None or test_data is None:
+            project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            data_splits_path = os.path.join(project_root, "data", "splits")
+            default_train, default_val, default_test = load_data_splits(data_splits_path)
+            
+            if train_data is None:
+                train_data = default_train
+                print(f"  Train: Using default from {data_splits_path} ({len(train_data):,} rows)")
+            if val_data is None:
+                val_data = default_val
+                print(f"  Val: Using default from {data_splits_path} ({len(val_data):,} rows)")
+            if test_data is None:
+                test_data = default_test
+                print(f"  Test: Using default from {data_splits_path} ({len(test_data):,} rows)")
+    else:
+        # Use default behavior
+        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        data_splits_path = os.path.join(project_root, "data", "splits")
+        print(f"📂 Loading data from default splits: {data_splits_path}")
+        train_data, val_data, test_data = load_data_splits(data_splits_path)
+        print(f"  Train: {len(train_data):,} rows | Val: {len(val_data):,} rows | Test: {len(test_data):,} rows")
 
     y_col = "Y_won"
     metadata_cols = ["match_id", "frame_idx", "timestamp"]
@@ -321,9 +418,12 @@ def build_datasets(
         target_col=y_col,
         max_sequence_length=max_sequence_length,
         min_sequence_length=min_sequence_length,
-        sequence_stride=sequence_stride,
         scaler=None,
         fit_scaler=True,
+        use_prefix_data=use_prefix_data,
+        min_cutoff_ratio=min_cutoff_ratio,
+        max_cutoff_ratio=max_cutoff_ratio,
+        num_prefix_sequences=num_prefix_sequences,
     )
 
     val_dataset = WinRateSequenceDataset(
@@ -332,9 +432,12 @@ def build_datasets(
         target_col=y_col,
         max_sequence_length=max_sequence_length,
         min_sequence_length=min_sequence_length,
-        sequence_stride=sequence_stride,
         scaler=train_dataset.scaler,
         fit_scaler=False,
+        use_prefix_data=use_prefix_data,
+        min_cutoff_ratio=min_cutoff_ratio,
+        max_cutoff_ratio=max_cutoff_ratio,
+        num_prefix_sequences=num_prefix_sequences,
     )
 
     test_dataset = WinRateSequenceDataset(
@@ -343,9 +446,12 @@ def build_datasets(
         target_col=y_col,
         max_sequence_length=max_sequence_length,
         min_sequence_length=min_sequence_length,
-        sequence_stride=sequence_stride,
         scaler=train_dataset.scaler,
         fit_scaler=False,
+        use_prefix_data=use_prefix_data,
+        min_cutoff_ratio=min_cutoff_ratio,
+        max_cutoff_ratio=max_cutoff_ratio,
+        num_prefix_sequences=num_prefix_sequences,
     )
 
     return train_dataset, val_dataset, test_dataset, feature_cols, train_dataset.scaler
@@ -603,7 +709,20 @@ def parse_args():
 
     parser.add_argument("--max_sequence_length", type=int, default=40)
     parser.add_argument("--min_sequence_length", type=int, default=5)
-    parser.add_argument("--sequence_stride", type=int, default=2)
+    parser.add_argument("--use_prefix_data", action="store_true",
+                        help="If set, create multiple sequences per game with random cutoffs (data augmentation). Otherwise, use one sequence per game with random cutoff.")
+    parser.add_argument("--min_cutoff_ratio", type=float, default=0.5,
+                        help="Minimum cutoff ratio for random cutoff (default: 0.5, i.e., 50%% of game length)")
+    parser.add_argument("--max_cutoff_ratio", type=float, default=0.9,
+                        help="Maximum cutoff ratio for random cutoff (default: 0.9, i.e., 90%% of game length)")
+    parser.add_argument("--num_prefix_sequences", type=int, default=3,
+                        help="Number of sequences to create per game in prefix mode (default: 3)")
+    parser.add_argument("--train_data_path", type=str, default=None,
+                        help="Path to train parquet file (if not specified, uses default data/splits/train.parquet)")
+    parser.add_argument("--val_data_path", type=str, default=None,
+                        help="Path to val parquet file (if not specified, uses default data/splits/val.parquet)")
+    parser.add_argument("--test_data_path", type=str, default=None,
+                        help="Path to test parquet file (if not specified, uses default data/splits/test.parquet)")
 
     parser.add_argument("--model_save_dir", type=str, default="models/win_classifier")
     parser.add_argument("--checkpoint_name", type=str, default="lstm_win_classifier.pth")
@@ -631,12 +750,25 @@ def main():
 
     print("🚀 Training LSTM Win Probability Classifier")
     print("=" * 60)
+    
+    if args.use_prefix_data:
+        print(f"📊 Dataset mode: Prefix data ({args.num_prefix_sequences} sequences per game with random cutoffs)")
+        print(f"   Cutoff range: {args.min_cutoff_ratio:.1%} - {args.max_cutoff_ratio:.1%} of game length")
+    else:
+        print("📊 Dataset mode: Full game sequences (1 sequence per game with random cutoff)")
+        print(f"   Cutoff range: {args.min_cutoff_ratio:.1%} - {args.max_cutoff_ratio:.1%} of game length")
 
     train_dataset, val_dataset, test_dataset, feature_cols, scaler = build_datasets(
         feature_list=args.feature_list,
         max_sequence_length=args.max_sequence_length,
         min_sequence_length=args.min_sequence_length,
-        sequence_stride=args.sequence_stride,
+        use_prefix_data=args.use_prefix_data,
+        train_data_path=args.train_data_path,
+        val_data_path=args.val_data_path,
+        test_data_path=args.test_data_path,
+        min_cutoff_ratio=args.min_cutoff_ratio,
+        max_cutoff_ratio=args.max_cutoff_ratio,
+        num_prefix_sequences=args.num_prefix_sequences,
     )
 
     train_loader, val_loader, test_loader = build_dataloaders(

@@ -119,13 +119,13 @@ if 'test_matches' in checkpoint:
 else:
     print("Creating test split...")
     unique_matches = df['match_id'].unique()
-    np.random.seed(42)
-    shuffled_matches = np.random.permutation(unique_matches)
-    
-    n_train = int(len(unique_matches) * 0.7)
-    n_val = int(len(unique_matches) * 0.15)
-    
-    test_matches = shuffled_matches[n_train + n_val:]
+np.random.seed(42)
+shuffled_matches = np.random.permutation(unique_matches)
+
+n_train = int(len(unique_matches) * 0.7)
+n_val = int(len(unique_matches) * 0.15)
+
+test_matches = shuffled_matches[n_train + n_val:]
     print(f"✓ Created test split: {len(test_matches)} games")
 
 test_df = df[df['match_id'].isin(test_matches)].copy()
@@ -162,7 +162,7 @@ if args.model_type == 'lstm':
     )
     model.load_state_dict(checkpoint['model_state_dict'])
     model.eval()
-    
+
     # Load feature scaler if available
     if 'feature_scaler' in checkpoint:
         import pickle
@@ -186,14 +186,14 @@ elif args.model_type == 'autoregressive':
     AutoregressiveHierarchicalPredictor = NN_module.AutoregressiveHierarchicalPredictor
     FeatureGroups = NN_module.FeatureGroups
     
-    scaler_dict = checkpoint['scaler_dict']
+scaler_dict = checkpoint['scaler_dict']
     forecast_horizon = args.forecast_horizon if args.forecast_horizon else checkpoint.get('forecast_horizon', 5)
-    
-    fg = FeatureGroups()
-    model = AutoregressiveHierarchicalPredictor(fg, hidden_dim=32, lstm_layers=1, forecast_horizon=forecast_horizon)
-    model.load_state_dict(checkpoint['model_state_dict'])
-    model.eval()
-    
+
+fg = FeatureGroups()
+model = AutoregressiveHierarchicalPredictor(fg, hidden_dim=32, lstm_layers=1, forecast_horizon=forecast_horizon)
+model.load_state_dict(checkpoint['model_state_dict'])
+model.eval()
+
     target_mean = scaler_dict['target_mean']
     target_std = scaler_dict['target_std']
     print(f"✓ Autoregressive model loaded: forecast_horizon={forecast_horizon}")
@@ -361,9 +361,9 @@ for match_idx, match_id in enumerate(selected_matches):
                 frames_list.append(frame_idx)
             
             if len(predictions_list) == 0:
-                print(f"  Skipping - too short")
-                continue
-        
+        print(f"  Skipping - too short")
+        continue
+    
             predictions = np.array(predictions_list)
             actuals = np.array(actuals_list)
             frames = np.array(frames_list)
@@ -392,87 +392,87 @@ for match_idx, match_id in enumerate(selected_matches):
             print(f"  Skipping - too short (need at least {forecast_horizon + 10} frames)")
             continue
         
-        cutoff_frame = total_frames - forecast_horizon
-        input_data = game_data.iloc[:cutoff_frame].copy()
-        target_data = game_data.iloc[cutoff_frame:].copy()
-        
+    cutoff_frame = total_frames - forecast_horizon
+    input_data = game_data.iloc[:cutoff_frame].copy()
+    target_data = game_data.iloc[cutoff_frame:].copy()
+    
         # Extract features
-        x1_seq = input_data[fg.damage_features].values
-        x2_seq = input_data[fg.vision_features].values
+    x1_seq = input_data[fg.damage_features].values
+    x2_seq = input_data[fg.vision_features].values
         y_history = input_data[args.target_col].values
+    
+    # Normalize
+    def normalize_feature(data, key):
+        mean = scaler_dict.get(f'{key}_mean', 0)
+        std = scaler_dict.get(f'{key}_std', 1)
+        return (data - mean) / std
+    
+    x1_norm = normalize_feature(x1_seq, 'x1')
+    x2_norm = normalize_feature(x2_seq, 'x2')
+    y_hist_norm = normalize_feature(y_history, 'y_history')
+    
+    # Extract player features
+    player_features = {}
+    for p_idx in range(1, 11):
+        player_features[f'p{p_idx}'] = {}
         
-        # Normalize
-        def normalize_feature(data, key):
-            mean = scaler_dict.get(f'{key}_mean', 0)
-            std = scaler_dict.get(f'{key}_std', 1)
-            return (data - mean) / std
-        
-        x1_norm = normalize_feature(x1_seq, 'x1')
-        x2_norm = normalize_feature(x2_seq, 'x2')
-        y_hist_norm = normalize_feature(y_history, 'y_history')
-        
-        # Extract player features
-        player_features = {}
-        for p_idx in range(1, 11):
-            player_features[f'p{p_idx}'] = {}
-            
-            for g_key, g_features in [
-                ('g1', fg.offensive_stats),
-                ('g2', fg.defensive_stats),
-                ('g3', fg.vamp_stats),
-                ('g4', fg.resource_stats),
-                ('g5', fg.mobility_stats)
-            ]:
-                cols = [f'Player{p_idx}_{stat}' for stat in g_features]
-                g_data = input_data[cols].values
-                g_norm = normalize_feature(g_data, f'p{p_idx}_{g_key}')
-                player_features[f'p{p_idx}'][g_key] = torch.FloatTensor(g_norm)
-        
-        # Create batch
-        batch_input = {
-            'x1': torch.FloatTensor(x1_norm).unsqueeze(0),
-            'x2': torch.FloatTensor(x2_norm).unsqueeze(0),
-            'y_history': torch.FloatTensor(y_hist_norm).unsqueeze(0),
-            'players': {},
-            'seq_lens': torch.LongTensor([len(input_data)])
+        for g_key, g_features in [
+            ('g1', fg.offensive_stats),
+            ('g2', fg.defensive_stats),
+            ('g3', fg.vamp_stats),
+            ('g4', fg.resource_stats),
+            ('g5', fg.mobility_stats)
+        ]:
+            cols = [f'Player{p_idx}_{stat}' for stat in g_features]
+            g_data = input_data[cols].values
+            g_norm = normalize_feature(g_data, f'p{p_idx}_{g_key}')
+            player_features[f'p{p_idx}'][g_key] = torch.FloatTensor(g_norm)
+    
+    # Create batch
+    batch_input = {
+        'x1': torch.FloatTensor(x1_norm).unsqueeze(0),
+        'x2': torch.FloatTensor(x2_norm).unsqueeze(0),
+        'y_history': torch.FloatTensor(y_hist_norm).unsqueeze(0),
+        'players': {},
+        'seq_lens': torch.LongTensor([len(input_data)])
+    }
+    
+    for p_key in player_features.keys():
+        batch_input['players'][p_key] = {
+            g_key: player_features[p_key][g_key].unsqueeze(0)
+            for g_key in ['g1', 'g2', 'g3', 'g4', 'g5']
         }
-        
-        for p_key in player_features.keys():
-            batch_input['players'][p_key] = {
-                g_key: player_features[p_key][g_key].unsqueeze(0)
-                for g_key in ['g1', 'g2', 'g3', 'g4', 'g5']
-            }
-        
+    
         # Predict
-        with torch.no_grad():
-            predictions = model(batch_input)
-            predictions_denorm = predictions[0].numpy() * target_std + target_mean
-        
-        # Get real values
+    with torch.no_grad():
+        predictions = model(batch_input)
+        predictions_denorm = predictions[0].numpy() * target_std + target_mean
+    
+    # Get real values
         real_full = game_data[args.target_col].values
-        frames_full = game_data['frame_idx'].values
+    frames_full = game_data['frame_idx'].values
         real_last = target_data[args.target_col].values
-        frames_last = target_data['frame_idx'].values
-        
-        # Calculate metrics
-        min_len = min(len(real_last), len(predictions_denorm))
-        rmse = np.sqrt(np.mean((real_last[:min_len] - predictions_denorm[:min_len]) ** 2))
-        mae = np.mean(np.abs(real_last[:min_len] - predictions_denorm[:min_len]))
-        
-        all_game_results.append({
-            'match_id': match_id,
-            'real_full': real_full,
-            'frames_full': frames_full,
-            'cutoff_frame': cutoff_frame,
-            'predicted_last': predictions_denorm,
-            'real_last': real_last,
-            'frames_last': frames_last,
-            'rmse': rmse,
+    frames_last = target_data['frame_idx'].values
+    
+    # Calculate metrics
+    min_len = min(len(real_last), len(predictions_denorm))
+    rmse = np.sqrt(np.mean((real_last[:min_len] - predictions_denorm[:min_len]) ** 2))
+    mae = np.mean(np.abs(real_last[:min_len] - predictions_denorm[:min_len]))
+    
+    all_game_results.append({
+        'match_id': match_id,
+        'real_full': real_full,
+        'frames_full': frames_full,
+        'cutoff_frame': cutoff_frame,
+        'predicted_last': predictions_denorm,
+        'real_last': real_last,
+        'frames_last': frames_last,
+        'rmse': rmse,
             'mae': mae,
             'model_type': 'autoregressive'
-        })
-        
-        print(f"  RMSE: {rmse:.2f}, MAE: {mae:.2f}")
+    })
+    
+    print(f"  RMSE: {rmse:.2f}, MAE: {mae:.2f}")
 
 # Create visualization
 num_games = len(all_game_results)
@@ -520,33 +520,33 @@ for idx, game in enumerate(all_game_results):
     
     elif game['model_type'] == 'lstm_autoregressive':
         # LSTM autoregressive visualization: show endgame forecasting
-        real_full = game['real_full']
-        frames_full = game['frames_full']
-        cutoff = game['cutoff_frame']
-        pred_last = game['predicted_last']
-        real_last = game['real_last']
-        frames_last = game['frames_last']
-        
+    real_full = game['real_full']
+    frames_full = game['frames_full']
+    cutoff = game['cutoff_frame']
+    pred_last = game['predicted_last']
+    real_last = game['real_last']
+    frames_last = game['frames_last']
+    
         # Plot known history
-        ax.plot(frames_full[:cutoff], real_full[:cutoff], 'b-', 
-               label='Known History', linewidth=2, marker='o', markersize=3, alpha=0.6)
-        
-        # Plot real endgame (ground truth)
-        ax.plot(frames_last, real_last, 'g-', 
-               label='Real Endgame', linewidth=3, marker='*', markersize=8, alpha=0.9, zorder=5)
-        
-        # Plot predicted endgame
-        ax.plot(frames_last[:len(pred_last)], pred_last, 'r--', 
-               label='Predicted', linewidth=3, marker='D', markersize=6, alpha=0.8, zorder=4)
-        
-        # Vertical line at cutoff
+    ax.plot(frames_full[:cutoff], real_full[:cutoff], 'b-', 
+           label='Known History', linewidth=2, marker='o', markersize=3, alpha=0.6)
+    
+    # Plot real endgame (ground truth)
+    ax.plot(frames_last, real_last, 'g-', 
+           label='Real Endgame', linewidth=3, marker='*', markersize=8, alpha=0.9, zorder=5)
+    
+    # Plot predicted endgame
+    ax.plot(frames_last[:len(pred_last)], pred_last, 'r--', 
+           label='Predicted', linewidth=3, marker='D', markersize=6, alpha=0.8, zorder=4)
+    
+    # Vertical line at cutoff
         ax.axvline(x=frames_full[cutoff-1], color='orange', linestyle=':', linewidth=2, alpha=0.7)
-        
-        # Shade the forecast region
-        if len(frames_last) > 0:
-            ax.axvspan(frames_last[0], frames_last[-1], alpha=0.15, color='yellow')
-        
-        ax.axhline(y=0, color='k', linestyle=':', linewidth=1, alpha=0.5)
+    
+    # Shade the forecast region
+    if len(frames_last) > 0:
+        ax.axvspan(frames_last[0], frames_last[-1], alpha=0.15, color='yellow')
+    
+    ax.axhline(y=0, color='k', linestyle=':', linewidth=1, alpha=0.5)
         ax.set_xlabel('Frame', fontsize=8)
         ax.set_ylabel('Gold Diff', fontsize=8)
         match_display = game['match_id'][:12] + '...' if len(game['match_id']) > 12 else game['match_id']
@@ -584,14 +584,14 @@ for idx, game in enumerate(all_game_results):
             ax.axvspan(frames_last[0], frames_last[-1], alpha=0.15, color='yellow')
         
         ax.axhline(y=0, color='k', linestyle=':', linewidth=1, alpha=0.5)
-        ax.set_xlabel('Frame', fontsize=8)
+    ax.set_xlabel('Frame', fontsize=8)
         ax.set_ylabel('Gold Diff', fontsize=8)
-        
-        match_display = game['match_id'][:12] + '...' if len(game['match_id']) > 12 else game['match_id']
+    
+    match_display = game['match_id'][:12] + '...' if len(game['match_id']) > 12 else game['match_id']
         ax.set_title(f'G{idx+1}: RMSE={game["rmse"]:.0f}', fontsize=9, fontweight='bold')
-        ax.legend(fontsize=5, loc='best')
-        ax.grid(True, alpha=0.3)
-        ax.tick_params(labelsize=7)
+    ax.legend(fontsize=5, loc='best')
+    ax.grid(True, alpha=0.3)
+    ax.tick_params(labelsize=7)
 
 # Determine title
 model_name = os.path.basename(args.model_path).replace('.pth', '').replace('_', ' ').title()
@@ -644,13 +644,13 @@ if args.model_type == 'lstm':
             total = len(game['real_full'])
             print(f"{idx+1:<6} {match_display:<25} {total:<8} {game['rmse']:>10.2f} {game['mae']:>10.2f}")
 elif args.model_type == 'autoregressive':
-    print(f"{'Game':<6} {'Match ID':<25} {'Total':<8} {'Cutoff':<8} {'RMSE':>10} {'MAE':>10}")
-    print("-"*60)
-    for idx, game in enumerate(all_game_results):
-        match_display = game['match_id'][:25]
-        total = len(game['real_full'])
-        cutoff = game['cutoff_frame']
-        print(f"{idx+1:<6} {match_display:<25} {total:<8} {cutoff:<8} {game['rmse']:>10.2f} {game['mae']:>10.2f}")
+print(f"{'Game':<6} {'Match ID':<25} {'Total':<8} {'Cutoff':<8} {'RMSE':>10} {'MAE':>10}")
+print("-"*60)
+for idx, game in enumerate(all_game_results):
+    match_display = game['match_id'][:25]
+    total = len(game['real_full'])
+    cutoff = game['cutoff_frame']
+    print(f"{idx+1:<6} {match_display:<25} {total:<8} {cutoff:<8} {game['rmse']:>10.2f} {game['mae']:>10.2f}")
 
 # Overall statistics
 if len(all_game_results) > 0:

@@ -19,7 +19,10 @@ MODEL_SAVE_DIR="${MODEL_SAVE_DIR:-models/lstm_specified}"
 CHECKPOINT_NAME="${CHECKPOINT_NAME:-lstm_model.pth}"
 BEST_CHECKPOINT_NAME="${BEST_CHECKPOINT_NAME:-lstm_model_best.pth}"
 CURVE_SAVE_PATH="${CURVE_SAVE_PATH:-results/Model_LSTM_specified/training_curves.png}"
-
+USE_PREFIX_DATA="${USE_PREFIX_DATA:-false}"
+TRAIN_DATA_PATH="${TRAIN_DATA_PATH:-data/splits/reduced_train.parquet}"
+VAL_DATA_PATH="${VAL_DATA_PATH:-data/splits/reduced_val.parquet}"
+TEST_DATA_PATH="${TEST_DATA_PATH:-data/splits/reduced_test.parquet}"
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
     case $1 in

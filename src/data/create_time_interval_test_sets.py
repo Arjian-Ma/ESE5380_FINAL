@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """
-Create test sets at different time intervals based on number of timestamps.
+Create time-interval datasets (test/train/val) based on number of timestamps.
 
-For each time interval (10, 15, 20, 25, 30 minutes), creates a test set
+For each time interval (10, 15, 20, 25, 30 minutes), creates a dataset
 containing only games that have at least that many timestamps/frames.
+
+The dataset type (test/train/val) is auto-detected from the input filename
+or can be specified manually.
 
 Usage:
     python create_time_interval_test_sets.py --input data/splits/test.parquet --output_dir data/splits
+    python create_time_interval_test_sets.py --input data/splits/train.parquet --output_dir data/splits
+    python create_time_interval_test_sets.py --input data/splits/val.parquet --dataset_type val --output_dir data/splits
 """
 
 import argparse
@@ -38,23 +43,47 @@ def count_timestamps_per_game(df: pd.DataFrame) -> pd.Series:
     return timestamp_counts
 
 
-def create_time_interval_test_set(
-    df: pd.DataFrame,
-    min_timestamps: int,
-    output_path: str
-) -> pd.DataFrame:
+def detect_dataset_type(input_path: str) -> str:
     """
-    Create a test set containing only games with at least min_timestamps timestamps.
+    Detect dataset type (test/train/val) from input filename.
     
     Args:
-        df: Full test DataFrame
+        input_path: Path to input file
+        
+    Returns:
+        Dataset type string: 'test', 'train', 'val', or 'unknown'
+    """
+    filename = os.path.basename(input_path).lower()
+    
+    if 'test' in filename:
+        return 'test'
+    elif 'train' in filename:
+        return 'train'
+    elif 'val' in filename or 'validation' in filename:
+        return 'val'
+    else:
+        return 'unknown'
+
+
+def create_time_interval_dataset(
+    df: pd.DataFrame,
+    min_timestamps: int,
+    output_path: str,
+    dataset_type: str = "unknown"
+) -> pd.DataFrame:
+    """
+    Create a dataset containing only games with at least min_timestamps timestamps.
+    
+    Args:
+        df: Full DataFrame
         min_timestamps: Minimum number of timestamps required
-        output_path: Path to save the filtered test set
+        output_path: Path to save the filtered dataset
+        dataset_type: Type of dataset (test/train/val) for logging
         
     Returns:
         Filtered DataFrame
     """
-    print(f"\n=== Creating test set for {min_timestamps} timestamps ===")
+    print(f"\n=== Creating {dataset_type} set for {min_timestamps} timestamps ===")
     
     # Count timestamps per game
     timestamp_counts = count_timestamps_per_game(df)
@@ -62,7 +91,7 @@ def create_time_interval_test_set(
     # Filter games with at least min_timestamps
     qualifying_matches = timestamp_counts[timestamp_counts >= min_timestamps].index
     
-    print(f"  Total games in test set: {df['match_id'].nunique()}")
+    print(f"  Total games in {dataset_type} set: {df['match_id'].nunique()}")
     print(f"  Games with >= {min_timestamps} timestamps: {len(qualifying_matches)}")
     print(f"  Games filtered out: {df['match_id'].nunique() - len(qualifying_matches)}")
     
@@ -82,20 +111,27 @@ def create_time_interval_test_set(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Create test sets at different time intervals",
+        description="Create time-interval datasets (test/train/val) at different time intervals",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     parser.add_argument(
         "--input",
         type=str,
         default="data/splits/test.parquet",
-        help="Path to input test parquet file"
+        help="Path to input parquet file (test/train/val)"
+    )
+    parser.add_argument(
+        "--dataset_type",
+        type=str,
+        default=None,
+        choices=["test", "train", "val"],
+        help="Dataset type (test/train/val). Auto-detected from filename if not specified."
     )
     parser.add_argument(
         "--output_dir",
         type=str,
         default="data/splits",
-        help="Directory to save output test sets"
+        help="Directory to save output datasets"
     )
     parser.add_argument(
         "--intervals",
@@ -106,14 +142,24 @@ def main():
     
     args = parser.parse_args()
     
+    # Detect dataset type
+    if args.dataset_type:
+        dataset_type = args.dataset_type
+    else:
+        dataset_type = detect_dataset_type(args.input)
+        if dataset_type == "unknown":
+            print(f"⚠ Warning: Could not detect dataset type from filename: {args.input}")
+            print("   Using 'unknown' as dataset type. Consider using --dataset_type to specify.")
+    
     # Parse intervals
     intervals = [int(x.strip()) for x in args.intervals.split(",") if x.strip()]
     intervals = sorted(intervals)  # Sort from smallest to largest
     
     print("=" * 60)
-    print("Creating Time Interval Test Sets")
+    print("Creating Time Interval Datasets")
     print("=" * 60)
     print(f"Input file: {args.input}")
+    print(f"Dataset type: {dataset_type}")
     print(f"Output directory: {args.output_dir}")
     print(f"Time intervals: {intervals}")
     print()
@@ -123,8 +169,8 @@ def main():
         print(f"❌ Error: Input file not found: {args.input}")
         return
     
-    # Load test data
-    print(f"Loading test data from {args.input}...")
+    # Load data
+    print(f"Loading {dataset_type} data from {args.input}...")
     df = pd.read_parquet(args.input)
     print(f"✅ Loaded {len(df):,} rows from {df['match_id'].nunique()} games")
     
@@ -141,11 +187,11 @@ def main():
     print(f"  Games with >= 25 timestamps: {(timestamp_counts >= 25).sum()}")
     print(f"  Games with >= 30 timestamps: {(timestamp_counts >= 30).sum()}")
     
-    # Create test sets for each interval
+    # Create datasets for each interval
     results = {}
     for min_ts in intervals:
-        output_path = os.path.join(args.output_dir, f"train_{min_ts}min.parquet")
-        filtered_df = create_time_interval_test_set(df, min_ts, output_path)
+        output_path = os.path.join(args.output_dir, f"{dataset_type}_{min_ts}min.parquet")
+        filtered_df = create_time_interval_dataset(df, min_ts, output_path, dataset_type)
         results[min_ts] = {
             'path': output_path,
             'num_games': filtered_df['match_id'].nunique(),
@@ -162,7 +208,7 @@ def main():
         info = results[min_ts]
         print(f"{min_ts} min{'':<6} {info['num_games']:<10} {info['num_rows']:<15,} {info['path']}")
     
-    print("\n✅ All test sets created successfully!")
+    print(f"\n✅ All {dataset_type} datasets created successfully!")
 
 
 if __name__ == "__main__":
