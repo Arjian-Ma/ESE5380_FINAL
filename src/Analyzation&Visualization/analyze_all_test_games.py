@@ -114,7 +114,7 @@ all_maes = []
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model.to(device)
 
-with torch.no_grad():
+    with torch.no_grad():
     for idx, batch in enumerate(val_loader):
         x1 = batch.x1.to(device)
         x2 = batch.x2.to(device)
@@ -127,9 +127,9 @@ with torch.no_grad():
 
         rmse = np.sqrt(np.mean((preds_raw - target_raw) ** 2))
         mae = np.mean(np.abs(preds_raw - target_raw))
-
-        all_rmses.append(rmse)
-        all_maes.append(mae)
+    
+    all_rmses.append(rmse)
+    all_maes.append(mae)
 
         if (idx + 1) % 20 == 0:
             print(f"  Processed {idx + 1}/{len(val_loader)} games...")

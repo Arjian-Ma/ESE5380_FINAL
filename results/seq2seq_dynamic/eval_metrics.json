@@ -1,10 +1,10 @@
 {
-  "rmse_gold_diff_scaled": 0.7157444009830765,
-  "rmse_gold_diff_raw": 2939.908712086678,
-  "velocity_mae": 0.22910451183338978,
-  "directional_accuracy": 0.5481927786523043,
-  "pearson_correlation": 0.15644716828426242,
-  "shape_loss": 0.045714334419913814,
-  "direction_loss": 0.6903361113564188,
-  "soft_dtw": 3.832884871153173
+  "rmse_gold_diff_scaled": 0.48546170855601956,
+  "rmse_gold_diff_raw": 1994.026200374816,
+  "velocity_mae": 0.2186110387068557,
+  "directional_accuracy": 0.5777734676657766,
+  "pearson_correlation": 0.22926911908072542,
+  "shape_loss": 0.040866654583009476,
+  "direction_loss": 0.6861181528740284,
+  "soft_dtw": 0.7419346588540207
 }

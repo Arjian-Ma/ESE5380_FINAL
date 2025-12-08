@@ -1,0 +1,16 @@
+{
+  "matches": 30973,
+  "temporal_observations": 870872,
+  "features": 274,
+  "frames_per_game_median": 29.0,
+  "frames_per_game_mean": 28.11713427824234,
+  "frames_per_game_max": 66,
+  "frames_per_game_min": 3,
+  "frames_per_game_std": 6.658078471927823,
+  "duration_minutes_median": 27258.55,
+  "duration_minutes_mean": 26616.767858026888,
+  "duration_minutes_max": 64722.0,
+  "duration_minutes_min": 1669.4333333333334,
+  "gold_lead_reversal_count": 0,
+  "gold_lead_reversal_percentage": 0.0
+}

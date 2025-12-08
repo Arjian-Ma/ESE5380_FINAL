@@ -1,0 +1,25 @@
+{
+  "matches": 30973,
+  "temporal_observations": 870872,
+  "features": 274,
+  "frames_per_game": {
+    "median": 29.0,
+    "mean": 28.11713427824234,
+    "max": 66,
+    "min": 3,
+    "std": 6.658078471927823
+  },
+  "duration_minutes": {
+    "median": 27258.55,
+    "mean": 26616.767858026888,
+    "max": 64722.0,
+    "min": 1669.4333333333334,
+    "std": 6657.479573595899
+  },
+  "missing_values": {},
+  "gold_lead_reversal": {
+    "count": 0,
+    "total_analyzed": 30973,
+    "percentage": 0.0
+  }
+}

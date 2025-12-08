@@ -4,7 +4,7 @@ Seq2Seq hierarchical LSTM with non-linear A/B/C projectors and player→team att
 This script mirrors the data loading, training, and evaluation flow of
 `MultiStep_LSTM.py` while upgrading the architecture to match the specification:
 
-    • 15-minute encoder ⇒ 10-minute decoder (T = 15, H = 10)
+    • 15-minute encoder ⇒ 5-minute decoder (T = 15, H = 5)
     • Inputs split into x₁ (damage/kill/assist/taken diffs), x₂ (vision/macro),
       and player feature groups (five subgroups per player)
     • Non-linear A/B/C projectors feeding a structured LSTM gate
@@ -50,7 +50,7 @@ from tqdm.auto import tqdm
 # ----------------------------------------------------------------------------------------------------------------------
 
 ENCODER_LENGTH = 15
-FORECAST_HORIZON = 10
+FORECAST_HORIZON = 5
 TARGET_COLUMN = "Total_Gold_Difference"
 GROUP_COLUMN = "match_id"
 TIME_COLUMN = "frame"
