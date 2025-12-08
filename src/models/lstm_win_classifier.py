@@ -389,7 +389,16 @@ def build_datasets(
         print(f"  Train: {len(train_data):,} rows | Val: {len(val_data):,} rows | Test: {len(test_data):,} rows")
 
     y_col = "Y_won"
-    metadata_cols = ["match_id", "frame_idx", "timestamp"]
+    # Metadata columns to exclude from features (including puuid, team for PCA data)
+    metadata_cols = ["match_id", "frame_idx", "timestamp", "puuid", "team"]
+    # Outcome variables to exclude from features (should not be used as input features)
+    outcome_cols = [
+        "Y_won",
+        "Elite_Monster_Killed_Difference",
+        "Buildings_Taken_Difference",
+        "Total_Gold_Difference",
+        "Total_Xp_Difference",
+    ]
 
     if feature_list is not None:
         if isinstance(feature_list, str) and feature_list.endswith(".csv"):
@@ -400,14 +409,19 @@ def build_datasets(
             feature_list = [feature_list]
 
     if feature_list is None:
+        # Exclude metadata and all outcome variables from features
+        exclude_cols = metadata_cols + outcome_cols
         feature_cols = [
             col
             for col in train_data.columns
-            if col not in metadata_cols + [y_col]
+            if col not in exclude_cols
         ]
+        print(f"Using all features ({len(feature_cols)}): {feature_cols[:10]}{'...' if len(feature_cols) > 10 else ''}")
     else:
         available = set(train_data.columns)
-        feature_cols = [feat for feat in feature_list if feat in available and feat != y_col]
+        # Exclude all outcome variables from feature list
+        exclude_cols = set(outcome_cols)
+        feature_cols = [feat for feat in feature_list if feat in available and feat not in exclude_cols]
         missing = [feat for feat in feature_list if feat not in available]
         if missing:
             print(f"⚠ Missing {len(missing)} features from dataset: {missing[:5]}{'...' if len(missing) > 5 else ''}")

@@ -4,7 +4,7 @@
 # Usage: ./scripts/train_lstm_win_classifier.sh [options]
 
 # Default parameters (can be overridden via environment or CLI flags)
-FEATURE_LIST="${FEATURE_LIST:-specified}"
+FEATURE_LIST="${FEATURE_LIST:-data/Feature_Selection_RFE/best_features_rfe.csv}"
 NUM_EPOCHS="${NUM_EPOCHS:-30}"
 PATIENCE="${PATIENCE:-10}"
 BATCH_SIZE="${BATCH_SIZE:-64}"
@@ -16,17 +16,17 @@ DROPOUT="${DROPOUT:-0.5}"
 BIDIRECTIONAL="${BIDIRECTIONAL:-false}"
 MAX_SEQUENCE_LENGTH="${MAX_SEQUENCE_LENGTH:-50}"
 MIN_SEQUENCE_LENGTH="${MIN_SEQUENCE_LENGTH:-5}"
-MODEL_SAVE_DIR="${MODEL_SAVE_DIR:-models/lstm_win_classifier}"
+MODEL_SAVE_DIR="${MODEL_SAVE_DIR:-models/lstm_win_classifier_rfe}"
 CHECKPOINT_NAME="${CHECKPOINT_NAME:-lstm_win_classifier.pth}"
 BEST_CHECKPOINT_NAME="${BEST_CHECKPOINT_NAME:-lstm_win_classifier_best.pth}"
-CURVE_SAVE_PATH="${CURVE_SAVE_PATH:-results/Model_LSTM_Classifier/win_classifier_training_curves.png}"
+CURVE_SAVE_PATH="${CURVE_SAVE_PATH:-results/Model_LSTM_Classifier_rfe/win_classifier_training_curves.png}"
 USE_PREFIX_DATA="${USE_PREFIX_DATA:-false}"
 MIN_CUTOFF_RATIO="${MIN_CUTOFF_RATIO:-0.5}"
 MAX_CUTOFF_RATIO="${MAX_CUTOFF_RATIO:-0.9}"
 NUM_PREFIX_SEQUENCES="${NUM_PREFIX_SEQUENCES:-3}"
-TRAIN_DATA_PATH="${TRAIN_DATA_PATH:-data/splits/reduced_train.parquet}"
-VAL_DATA_PATH="${VAL_DATA_PATH:-data/splits/reduced_val.parquet}"
-TEST_DATA_PATH="${TEST_DATA_PATH:-data/splits/reduced_test.parquet}"
+TRAIN_DATA_PATH="${TRAIN_DATA_PATH:-data/splits/train.parquet}"
+VAL_DATA_PATH="${VAL_DATA_PATH:-data/splits/val.parquet}"
+TEST_DATA_PATH="${TEST_DATA_PATH:-data/splits/test.parquet}"
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
